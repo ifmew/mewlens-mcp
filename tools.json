@@ -1,0 +1,395 @@
+{
+  "tools": [
+    {
+      "name": "devices",
+      "description": "检查相机、pointer 和 keyboard。键鼠共用 MCP 接入范围，发键前确认 keyboard 为 true。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "live_preview",
+      "description": "返回本次共享的实时视频预览页和 MJPEG 地址。用浏览器打开 url，可全屏并叠加网格调整支架。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "enum": [
+              "phone"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "device_id"
+        ]
+      }
+    },
+    {
+      "name": "switch_camera",
+      "description": "切到 front 前置或 back 后置，等待镜头就绪。已在目标镜头时不重复切换。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "enum": [
+              "phone"
+            ]
+          },
+          "facing": {
+            "type": "string",
+            "enum": [
+              "front",
+              "back"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "device_id",
+          "facing"
+        ]
+      }
+    },
+    {
+      "name": "call",
+      "description": "不传 call_id 时可信电脑自动接通，其他设备需手机接听。带 call_id 查询状态或双向交换音频。等待 30 秒，接通后空闲 90 秒失效。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "enum": [
+              "phone"
+            ]
+          },
+          "call_id": {
+            "type": "string",
+            "description": "持续通话传 call 返回的凭据，可信电脑单次 speak、listen 可省略"
+          },
+          "pcm16": {
+            "type": "string",
+            "description": "可选回传音频，Base64 小端单声道 16 kHz PCM16，每次不超过 250 ms"
+          },
+          "receive": {
+            "type": "boolean",
+            "description": "接听后请求最近一帧 PCM16，仅实时客户端使用"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "device_id"
+        ]
+      }
+    },
+    {
+      "name": "speak",
+      "description": "只传 wav、pcm16 或 text 之一。音频用 Base64，16 kHz 单声道小端 PCM16，最长 12 秒。text 需本机离线合成。播放结束后返回。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "enum": [
+              "phone"
+            ]
+          },
+          "call_id": {
+            "type": "string",
+            "description": "持续通话传 call 返回的凭据，可信电脑单次 speak、listen 可省略"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "wav": {
+            "type": "string",
+            "maxLength": 517464
+          },
+          "pcm16": {
+            "type": "string",
+            "maxLength": 512000
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "device_id"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "text"
+            ]
+          },
+          {
+            "required": [
+              "wav"
+            ]
+          },
+          {
+            "required": [
+              "pcm16"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "listen",
+      "description": "收听一次。format=audio 返回 MCP 音频块，其 data 可直接传给 speak 的 wav。不保存录音。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "enum": [
+              "phone"
+            ]
+          },
+          "call_id": {
+            "type": "string",
+            "description": "持续通话传 call 返回的凭据，可信电脑单次 speak、listen 可省略"
+          },
+          "seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12,
+            "description": "最长收听秒数，默认 5"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "audio",
+              "text"
+            ],
+            "description": "auto 优先设备离线识别，不可用时返回 WAV 供调用端识别。text 仅设备离线识别。"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "device_id"
+        ]
+      }
+    },
+    {
+      "name": "hangup",
+      "description": "结束本次 MCP 通话，立即取消播报和收听。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "enum": [
+              "phone"
+            ]
+          },
+          "call_id": {
+            "type": "string",
+            "description": "持续通话传 call 返回的凭据，可信电脑单次 speak、listen 可省略"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "device_id",
+          "call_id"
+        ]
+      }
+    },
+    {
+      "name": "take_photo",
+      "description": "拍摄 JPEG。读小字优先 hd=true，稳定取景时按镜头能力分区选焦。可指定点自动对焦或单次手动调焦。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "enum": [
+              "phone"
+            ]
+          },
+          "roi": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1920
+            },
+            "description": "可选局部高清 [左,上,右,下]，按 1920×1080 正向全图，右下不含。"
+          },
+          "screen_detail": {
+            "type": "boolean",
+            "default": true,
+            "description": "优化屏幕细字。false 关闭分区选焦与文字增强，保留常规拍照作对照。"
+          },
+          "focus_diopters": {
+            "type": "number",
+            "minimum": 0,
+            "description": "仅本次手动指定对焦距离，单位屈光度，0 为无穷远。不能与对焦坐标同时使用。"
+          },
+          "focus_x": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1919,
+            "description": "与 focus_y 一起传，在正向 1920×1080 全幅坐标处重新自动对焦"
+          },
+          "focus_y": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1079,
+            "description": "与 focus_x 一起传，单位为全幅图像像素"
+          },
+          "zoom": {
+            "oneOf": [
+              {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 2
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "auto"
+                ]
+              }
+            ],
+            "description": "本张照片的相机数字变焦倍数，1 至 2 或 auto 自动尽量保留屏幕四角。不改变取景倍率。"
+          },
+          "hd": {
+            "type": "boolean",
+            "default": false,
+            "description": "传感器尺寸足够时返回 3840×2160，实际尺寸见 width、height"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "device_id"
+        ]
+      }
+    },
+    {
+      "name": "act_and_observe",
+      "description": "移动或拖动用 dx、dy（相对 HID 计数），点击用 button 和可选 count，滚动用 ticks。keyboard 就绪后用 key 和可选 modifiers 发按键（如 Ctrl+F），用 text 输入短文本。先确认焦点。默认返回操作后照片，sent 仅表示已发送，需核对效果。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "enum": [
+              "phone"
+            ]
+          },
+          "input_guard": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "可选，原样传入上帧 input_guard。其他输入、重新共享或目标断开后失效。"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "move_pointer",
+              "click_pointer",
+              "scroll_pointer",
+              "drag_pointer",
+              "move_pointer_right",
+              "wiggle_pointer",
+              "key",
+              "text"
+            ]
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12,
+            "description": "单个美式键位或 Enter、Tab、Esc、Space、Backspace、Delete、Left/Right/Up/Down、Home、End、PageUp/Down、Insert、F1-F12 等。字母大小写不代表 Shift。"
+          },
+          "modifiers": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 4,
+            "items": {
+              "type": "string",
+              "enum": [
+                "ctrl",
+                "shift",
+                "alt",
+                "meta"
+              ]
+            },
+            "description": "仅 key 可选，meta 对应 Win 或 Command；释放所有按键后返回。"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48,
+            "pattern": "^[ -~]+$",
+            "description": "美式布局可打印 ASCII，保留大小写，不自动回车。"
+          },
+          "speed": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "fast",
+              "turbo"
+            ],
+            "description": "仅 text 可选，每次默认 normal。normal、fast、turbo 分别按 52、24、16 毫秒调度，实际速度取决于设备。提速前请先在目标输入框核对。"
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "photo",
+              "preview",
+              "none"
+            ],
+            "description": "省略时自动选档。preview 快速定位，photo 普通照片，none 仅动作摘要。"
+          },
+          "dx": {
+            "type": "integer",
+            "minimum": -4096,
+            "maximum": 4096,
+            "description": "向右为正，向左为负"
+          },
+          "dy": {
+            "type": "integer",
+            "minimum": -4096,
+            "maximum": 4096,
+            "description": "向下为正，向上为负"
+          },
+          "button": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right",
+              "middle"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2,
+            "description": "1 单击，2 双击，默认单击"
+          },
+          "ticks": {
+            "type": "integer",
+            "minimum": -127,
+            "maximum": 127,
+            "description": "滚轮刻度，正数向上，负数向下"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "device_id",
+          "action"
+        ]
+      }
+    }
+  ]
+}

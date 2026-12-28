@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小爪机 · 连接手机</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d131a;color:#e5edf4;font:15px/1.65 "Microsoft YaHei UI",system-ui,sans-serif}
+main{width:min(480px,92vw);margin:clamp(24px,10vh,140px) auto}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{font-weight:650;font-size:18px;margin:0 4px 20px}header span{font-size:13px;color:#a7b6c5;font-weight:400}
+section{padding:26px;background:#151f2b;border:1px solid #2a3948;border-radius:20px;box-shadow:0 18px 45px #050a1030}
+h1{font-size:24px;line-height:1.4;letter-spacing:.01em;margin:0 0 12px}
+p{margin:10px 0 18px;color:#b6c6d4}button,input{font:inherit;border:1px solid transparent;border-radius:10px;padding:11px 14px;width:100%}
+button{font-weight:650;color:#091d19;background:#68e3c2;cursor:pointer}button:hover{filter:brightness(1.09)}button:disabled{opacity:.5;cursor:wait}
+nav{display:flex;padding:4px;gap:5px;background:#0d151d;border-radius:12px;margin:18px 0}
+nav button{background:none;color:#a9bbca;padding:8px}nav button[aria-pressed=true]{background:#233c3c;color:#7decce}
+input{margin:6px 0 14px;background:#0c141e;border-color:#334757;color:#fff}input:focus,button:focus-visible{outline:2px solid #68e3c2;outline-offset:2px}
+label,summary{font-size:14px}details{margin:0 0 16px}summary{cursor:pointer;color:#b8cbd9}
+.secondary{color:#d6e4ee;background:#293b4c}#quit{background:#422a32;color:#ffb9b2}
+#code{font:bold clamp(24px,6vw,34px)/2.7 Consolas,monospace;text-align:center;color:#77e9c7;background:#0e181f;border-radius:12px;margin:20px 0}
+#note{color:#ffb2a7;margin-top:12px;overflow-wrap:anywhere}#note:empty,[hidden]{display:none!important}
+video{display:block;width:100%;max-height:240px;background:#0d131a;border-radius:10px;margin-bottom:12px}
+footer,a{font-size:12px;color:#93a8b8}footer{padding:14px 4px}a{text-decoration:underline}
+</style>
+<main>
+<header>小爪机<span>本机配对窗口</span></header>
+<section>
+<h1 id="title">连接手机</h1>
+<div id="setup">
+<nav><button aria-pressed="true" id="tc">Tailcat</button><button aria-pressed="false" id="lan">局域网</button></nav>
+<div id="tail">
+<p>在手机「连接设置」选择 Tailcat。保持取景界面在前台，用电脑摄像头扫描二维码，或粘贴配对码。</p>
+<video id="video" hidden autoplay muted playsinline></video>
+<label>临时配对码<input id="address" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴手机生成的 tc… 配对码"></label>
+<details id="more"><summary>使用私有 DERP</summary><input id="relay" autocomplete="off" spellcheck="false" aria-label="私有 DERP 域名" placeholder="填写与手机一致的域名"></details>
+</div>
+<div id="wifi" hidden>
+<p>手机选择 Wi-Fi，输入手机上显示的 IPv4。只在可信网络使用，同网段设备可访问手机相机和已连接的键鼠。</p>
+<label>手机 IPv4<input id="ip" autocomplete="off" spellcheck="false" placeholder="例如 192.168.1.12"></label>
+</div>
+<div class="row"><button class="secondary" id="scan">扫码</button><button id="go">连接</button></div>
+</div>
+<div hidden id="session">
+<div id="code" hidden></div>
+<p id="detail"></p>
+<button id="quit">断开连接</button>
+</div>
+<div role="status" id="note"></div>
+</section>
+<footer>不要把配对码发给智能体或他人。<a href="/license" target="_blank" rel="noreferrer">开源许可</a></footer>
+</main>
+<script src="/qr.js"></script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const token=location.hash.slice(1);
+history.replaceState(null,'','/');
+let mode='tailcat', stream, busy=false, scanID=0, revision=0;
+function message(t){$('note').textContent=t}
+function stopCamera(){
+  scanID++;
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=null;$('video').srcObject=null;$('video').hidden=true;$('scan').textContent='扫码';
+}
+function select(m){
+  stopCamera();mode=m;message('');$('address').value='';
+  const tc=m==='tailcat';
+  $('tail').hidden=$('scan').hidden=!tc;$('wifi').hidden=tc;
+  $('tc').setAttribute('aria-pressed',tc);$('lan').setAttribute('aria-pressed',!tc);
+}
+$('tc').onclick=()=>select('tailcat');$('lan').onclick=()=>select('wifi');
+function display(state){
+  const pending=state.phase==='pending',ready=state.phase==='ready',active=pending||ready;
+  $('setup').hidden=active;$('session').hidden=!active;
+  $('title').textContent=ready?'手机已连接':pending?(state.fingerprint?'核对电脑指纹':'正在连接'):'连接手机';
+  $('code').hidden=!state.fingerprint;$('code').textContent=state.fingerprint||'';
+  if(active){
+    stopCamera();$('address').value='';message('');
+    $('detail').textContent=ready?(state.mode==='tailcat'?'Tailcat':'局域网')+' 已连接。请让智能体再次调用 devices。可以关闭本窗口。':state.fingerprint?'请在手机上核对这组指纹，完全一致才点「一致，允许」。等待时间为两分钟。':'请保持手机在前台。';
+  }else if(!busy && !$('note').textContent){
+    if(state.phase==='failed')message('连接失败或已超时，请检查手机和中继后重新配对。');
+    if(state.phase==='lost')message('共享已结束或连接中断，请重新连接。');
+  }
+}
+async function request(action,data={}){
+  const rev=++revision;
+  try{
+    const r=await fetch('/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Pair':token},body:JSON.stringify(data),cache:'no-store',redirect:'error'});
+    if(rev!==revision)return;
+    if(r.status===403)throw Error();
+    const state=await r.json();
+    if(!r.ok){message(state.error||'请检查输入');if(state.error?.includes('DERP'))$('more').open=true;return}
+    display(state);
+  }catch{stopCamera();message('窗口已失效，请让智能体再次调用 devices 打开配对窗口。')}
+}
+async function connect(){
+  if(busy)return;
+  const address=(mode==='tailcat'?$('address'):$('ip')).value.trim();
+  if(!address){message('请先输入连接信息');return}
+  busy=true;$('go').disabled=true;message('');stopCamera();$('address').value='';
+  try{await request('connect',{mode,address,relay:$('more').open?$('relay').value.trim():''})}
+  finally{busy=false;$('go').disabled=false}
+}
+$('go').onclick=connect;$('quit').onclick=()=>request('disconnect');
+['ip','address','relay'].forEach(k=>$(k).onkeydown=e=>{if(e.key==='Enter')connect()});
+$('scan').onclick=async()=>{
+  if(stream){stopCamera();return}
+  const id=++scanID;message('');
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280}},audio:false});
+    if(id!==scanID){s.getTracks().forEach(t=>t.stop());return}
+    stream=s;
+    const v=$('video');v.srcObject=s;v.hidden=false;$('scan').textContent='停止扫码';
+    await v.play();
+    const canvas=document.createElement('canvas'),g=canvas.getContext('2d',{willReadFrequently:true});
+    function frame(){
+      if(id!==scanID)return;
+      if(v.videoWidth){
+        canvas.width=v.videoWidth;canvas.height=v.videoHeight;g.drawImage(v,0,0);
+        const qr=jsQR(g.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height,{inversionAttempts:'dontInvert'});
+        if(qr && /^tc[A-Za-z0-9_-]+$/.test(qr.data)){$('address').value=qr.data;connect();return}
+      }
+      setTimeout(frame,180);
+    }
+    frame();
+  }catch{if(id===scanID){stopCamera();message('无法使用摄像头，请检查权限或粘贴配对码。')}}
+};
+addEventListener('pagehide',stopCamera);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera()});
+if(/^[a-f0-9]{64}$/.test(token)){
+  request('status');setInterval(()=>{if(!busy)request('status')},1200);
+}else{message('请从连接器打开本窗口。');$('setup').hidden=true}
+</script>
+</html>

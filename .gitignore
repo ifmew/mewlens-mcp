@@ -1,0 +1,10 @@
+.local/
+dist/
+build/
+*.exe
+*.log
+*.test
+*.key
+*.pem
+*.env
+*.private.json
