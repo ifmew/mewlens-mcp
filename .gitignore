@@ -8,3 +8,12 @@ build/
 *.pem
 *.env
 *.private.json
+
+# Local pairing state, developer profiles and generated packages
+tailcat.bin
+*.p12
+*.pass
+*.zip
+.venv/
+__pycache__/
+node_modules/

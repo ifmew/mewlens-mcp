@@ -127,7 +127,7 @@ func (c *connector) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "/disconnect":
-		c.disconnect(nil, "idle")
+		c.disconnect(nil, "paused")
 	case "/status":
 	default:
 		w.WriteHeader(404)
@@ -140,13 +140,23 @@ func (c *connector) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // scripts, cookies, redirects or general-purpose HTTP requests into localhost.
 func (c *connector) view(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
-	p, path := c.current, c.preview
+	p, path, phase := c.current, c.preview, c.phase
 	c.mu.Unlock()
 	if p == nil || path == "" {
 		w.WriteHeader(410)
 		return
 	}
 	endpoint := r.URL.Path
+	// An interrupted viewer may resume only its own Tailcat session. Never
+	// disclose the current preview path or restart a microphone or voice call.
+	if endpoint == path+"tailcat" && r.Method == "GET" && p.mode == "tailcat" {
+		if phase == "reconnecting" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
 	if endpoint == path && r.Method == "GET" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(previewPage)
@@ -181,6 +191,9 @@ func (c *connector) view(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	res, err := p.request(ctx, r.Method, endpoint, data, hdr)
 	if err != nil {
+		if ctx.Err() == nil {
+			c.recoverPeer(p)
+		}
 		w.WriteHeader(502)
 		return
 	}

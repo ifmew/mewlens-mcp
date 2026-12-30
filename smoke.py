@@ -1,13 +1,15 @@
 """Optional stdio compatibility test against the MCP Python SDK, no phone."""
 import asyncio
+import os
+import tempfile
 from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-async def smoke():
-    exe = Path(__file__).parent / "dist" / "xiaozhuaji-mcp.exe"
-    params = StdioServerParameters(command=str(exe.resolve()))
+async def smoke(profile):
+    exe = Path(os.environ.get("LENS_CONNECTOR", Path(__file__).parent / "dist" / "xiaozhuaji-mcp.exe"))
+    params = StdioServerParameters(command=str(exe.resolve()),env={"LOCALAPPDATA": profile})
     async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as client:
         init = await client.initialize()
         assert init.serverInfo.name == "xiaozhuaji-mcp"
@@ -18,4 +20,5 @@ async def smoke():
         print("MCP SDK initialize, ping, nine tools and offline guard OK")
 
 if __name__ == "__main__":
-    asyncio.run(smoke())
+    with tempfile.TemporaryDirectory(prefix="fieldlens-smoke-") as profile:
+        asyncio.run(smoke(profile))

@@ -1,44 +1,62 @@
-# 小爪机 MCP 0.14.0
+# 小爪机 MCP 连接器
 
-Windows x64 的本地 stdio 连接器。独立构建的 `dist/xiaozhuaji-mcp.exe` 适用于小爪机 Android 0.14.0 至 0.14.2。只连接一台手机，只支持 Tailcat 和同网段 Wi-Fi，手机保留相机、麦克风和蓝牙键鼠的控制权。
+在 Windows x64 上将[小爪机 Android](https://github.com/ifmew/mewlens)接入支持 stdio MCP 的智能体。一个进程连接一部手机，提供状态查询、相机取景、蓝牙键鼠和语音工具。支持 Tailcat 自动重连与同网段 Wi-Fi 直连。
 
-## 使用
+**[下载 0.16.3 连接器](https://github.com/ifmew/mewlens-mcp/releases/download/v0.16.3/xiaozhuaji-mcp.exe)** · [校验文件](https://github.com/ifmew/mewlens-mcp/releases/download/v0.16.3/xiaozhuaji-mcp.exe.sha256) · [下载含 APK 的完整试用包](https://github.com/ifmew/mewlens/releases/download/v0.16.3/xiaozhuaji-0.16.3-trial.zip)
 
-把 EXE 放在固定路径。以 Codex CLI 为例，在解压目录用 PowerShell 注册一次，命令里不放配对码。
+## 连接手机
+
+1. 把 `xiaozhuaji-mcp.exe` 放在固定目录。由 MCP 客户端以 stdio 启动，首次使用建议加 `-capture`。无需双击程序。
+2. 打开 Android 0.16.3，保持手机在前台。在「帮助」里点「复制给 Agent」，把整段内容发给可信的私密会话。
+3. 智能体首次调用 `devices` 时传入邀请中的 `connection`。同一进程随后用 `devices({})` 检查 `online`、`sharing` 和 `camera`。不需要扫码或在手机上再次接听。
+4. 先用 `take_photo({"device_id":"phone"})` 确认测试画面。如果要发键鼠操作，请先核对蓝牙目标、焦点和输入法。
+
+使用 Codex CLI 时，在 EXE 所在目录打开 PowerShell 并执行一次，然后重启客户端。
 
 ```powershell
-codex mcp add xiaozhuaji -- (Resolve-Path .\xiaozhuaji-mcp.exe).Path
+codex mcp add fieldlens -- (Resolve-Path .\xiaozhuaji-mcp.exe).Path -capture
 ```
 
-也可以在支持 stdio 的智能体中把可执行文件绝对路径设为 command，args 留空。如果配置过同一手机的 HTTP MCP，请避免两个服务同时操作同一设备。
+其他客户端可在 MCP 设置中将命令设为 EXE 的绝对路径，参数设为 `["-capture"]`。升级时请同时更新 APK 和 EXE，并重启服务。
 
-1. 在手机开启 MCP，点「选择网络」。使用 Tailcat 时，选择普通共享时长，生成配对码。手机保持前台。
-2. 刷新智能体的工具，调用 `devices()`。连接器在该 Windows 登录会话的默认浏览器里打开本机配对窗口。首次会提示未连接。
-3. 在该窗口选 Tailcat，点击「扫码」用电脑摄像头扫描手机二维码，或粘贴配对码。自建中继请展开「使用私有 DERP」，填写和手机完全相同的 TLS 域名。Android 0.14.1 起可在核对指纹时勾选「长任务 · 持续到断开」，只对本次配对有效。指纹两端一致才在手机上允许。选局域网时只需输入手机内网 IPv4。
-4. 再调用 `devices()`，确认 `online`、`sharing`、`camera`。设备 ID 为 `phone`。取景用 `live_preview`，单张照片用 `take_photo`。语音先 `call`，手机接听后再带 `call_id` 调用 `listen`、`speak`，结束用 `hangup`。操作键鼠前应核对画面、焦点和蓝牙状态。结果不确定时先核对，避免重发。
-5. 连接器页面的「断开连接」结束本地会话。Tailcat 还会通知手机停止共享。网络异常、强制结束进程或授权尚未完成时，请在手机上关闭 MCP。局域网模式需在手机关闭共享。关闭浏览器标签页不会断开连接。每个 stdio 进程只管理自己的会话，双击 EXE 仅供独立连接测试。
+> [!WARNING]
+> 邀请相当于访问授权，首个接入的连接器可使用相机、语音和已连接的键鼠。请勿把邀请放入启动参数、配置、日志或 Issue，也不要分享本地配对页和预览页的地址。**需要撤销访问时，在手机点「关闭 MCP」。**
 
-长任务没有总时长上限。此版本连接器在空闲时仍会约每 15 秒发起一次 MCP 心跳。手机连续 90 秒未收到已确认电脑的新连接就会自动关闭长任务共享。请在工作完成后主动断开，智能体结束任务时连接器可能仍在线。
+## 会话和工具
 
-Android 0.14.2 修复了部分手机无法发布直连地址的问题，可继续使用这个版本的 EXE。手机可能先显示「DERP 中继」，打洞成功后显示「已直连」。
+| 使用场景 | 行为 |
+| --- | --- |
+| 尚未连接 | `tools/list` 提供 [9 个基础工具](tools.json)。无已保存配对时，调用无参数 `devices` 可打开本地配对页。 |
+| Tailcat | 只拨手机应用的 TCP 47843。支持直连或通过 DERP 中继。使用 `-capture` 并连接支持采集的手机后，再次调用 `tools/list` 可发现 [6 个采集工具](https://github.com/ifmew/mewlens/blob/v0.16.3/docs/capture.md)。 |
+| 局域网 | 在配对页输入同一网段的手机私有 IPv4。手机使用明文 HTTP，同网段设备无需验证即可看画面和操作键鼠。仅在可信的独立网络启用。 |
+| 网络中断或进程重启 | 重新连接后先查 `devices({})`，再调用 `live_preview` 取得新的预览链接。键鼠、语音和采集操作不会自动重发。 |
 
-## 连接范围
+同一 Windows 用户的进程共用一份 Tailcat 配对。连接器用当前用户的 DPAPI 加密，将记录写入 `%LOCALAPPDATA%\Xiaozhuaji\MCP\tailcat.bin`。独占锁避免两个进程同时使用同一身份。请使用可信的 Windows 账户，勿复制或上传配对文件。退出 EXE、结束聊天或手机切入后台会保留配对。
 
-- 本地网页绑定随机 `127.0.0.1` 端口。配对操作要求一次启动生成的窗口令牌、准确的 Host 和同源 POST。网页不引用外部资源。Tailcat 配对码只经本地窗口传入，未作为 MCP 参数、命令行参数或配置文件保存。不要将它发给智能体。`-headless` 仅供本机诊断，启动时将窗口地址写至 stderr，该地址也应保密。
-- Tailcat v0.8.0 只拨手机的 TCP 47843。默认使用公共 DERP 引导连接，无法打洞时可能通过它转发端到端加密的流量。可改用受信任的私有 DERP。手机审批本次临时公钥。新进程或新共享需重新配对。不会加入个人虚拟局域网或发布子网路由。
-- 局域网直连使用明文 HTTP。电脑和手机需在可信的独立私有 IPv4 网段。手机局域网模式允许同网段访问。电脑端的配对窗口不改变手机的访问范围。
-- `tools.json` 来自 Android 0.14.0 的 `tools/list`。`preview.html` 来自该版本内置预览页。协议变更时同步更新。只代理当次 `live_preview` 返回的取景路径及语音子路径，不转发任意地址或手机提供的网页脚本。切换会话后需要重新调用 `live_preview`。
-- `third_party/jsQR.js` 源自 jsqr 1.4.0。许可收录在 `THIRD_PARTY.txt` 中，可从配对窗口打开。
+首次 `devices` 最多等待 35 秒，随后仍会在后台尝试连接。手机更换网络模式或中继后，请重新获取邀请。若使用旧版扫码流程，仍要核对指纹。`-headless` 会把本地页面地址写到标准错误流，使用时请关闭日志采集。
 
-## 构建与检查
+## 构建与验证
 
-需要 PowerShell 7 和 Go 1.27.4 或更高版本，首次构建需要下载 go.sum 锁定的模块。产物和 SHA-256 校验文件位于 dist 目录。构建独立于 Android 仓库。
+在 Windows x64 上安装 PowerShell 7 和 Go 1.27.4 或更高版本。在本仓库根目录执行以下命令，无需检出 Android 源码。
 
 ```powershell
+go mod download
 go mod verify
 go test ./...
 go vet ./...
 .\build.ps1
+Get-FileHash .\dist\xiaozhuaji-mcp.exe -Algorithm SHA256
 ```
 
-可选运行 `python -B smoke.py` 验证 MCP Python SDK，或在已装 Chrome 和 Playwright 时运行 `node --test pair.test.cjs`。Android 仓库的 `tests/tailcat_avd.py` 提供跨仓集成测试。更新依赖后在 Windows x64、CGO_ENABLED=0 环境重新运行 `.\notices.ps1 -Target "$pwd\THIRD_PARTY.txt"` 并检查许可证。
+默认构建生成 `dist/xiaozhuaji-mcp.exe` 和同名 `.sha256`。可选的离线检查用独立配置目录运行，无需连接手机。
+
+| 检查 | 命令 | 依赖 |
+| --- | --- | --- |
+| MCP 初始化、ping、工具发现与未连接时的行为 | `python -B smoke.py` | Python 3.12 与 MCP Python SDK |
+| 配对表单、扫码和预览重连 | `node --test pair.test.cjs` | Node.js、Playwright 和 Chrome |
+
+协议调整后，请对照手机的 `tools/list` 更新 `tools.json`，同步检查 `preview.html`。更新 Go 依赖后，在 Windows x64 下设置 `$env:CGO_ENABLED='0'`，运行 `.\notices.ps1 -Target "$PWD\THIRD_PARTY.txt"` 并检查声明。
+
+## 许可
+
+项目自有代码采用 [Apache License 2.0](LICENSE)。Go、Tailcat 和 [jsQR](third_party/jsQR.LICENSE) 等第三方组件保留各自的[许可及声明](THIRD_PARTY.txt)。

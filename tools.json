@@ -2,10 +2,17 @@
   "tools": [
     {
       "name": "devices",
-      "description": "检查相机、pointer 和 keyboard。键鼠共用 MCP 接入范围，发键前确认 keyboard 为 true。",
+      "description": "首次配对传小爪机帮助中复制的 connection。断网或 EXE 重启后自动重连，无参数查询相机、pointer 和 keyboard。发键前确认 keyboard 为 true。请勿回显连接信息。",
       "inputSchema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "手机帮助生成的单次 Tailcat 连接信息，只在本机连接器处理。",
+            "maxLength": 8450,
+            "pattern": "^FL1:[a-zA-Z0-9.-]{0,253}:tc[-_a-zA-Z0-9]{16,8190}$"
+          }
+        },
         "additionalProperties": false
       }
     },

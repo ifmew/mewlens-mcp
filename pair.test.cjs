@@ -5,9 +5,44 @@ const { once } = require("node:events");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const test = require("node:test");
+const fs = require("node:fs");
+
+test("interrupted viewer resumes the same feed and respects manual stop", {timeout:30000}, async () => {
+  const browser = await chromium.launch({channel:process.env.LENS_BROWSER || "chrome",headless:true});
+  try {
+    const page = await browser.newPage();
+    const url = "http://127.0.0.1:43211/preview/b2358643-f097-4e11-b433-d061136c4293/";
+    const errors = [];
+    page.on("pageerror", err=>errors.push(err.message));
+    let streams=0, checks=0;
+    await page.route("**/*", route=>{
+      const address = route.request().url();
+      if(address===url) return route.fulfill({contentType:"text/html",body:fs.readFileSync(path.join(__dirname,"preview.html"))});
+      if(address===url+"live.mjpg"){
+        streams++;
+        return route.fulfill({status:502});
+      }
+      if(address===url+"tailcat") return route.fulfill({status:++checks===1?503:204});
+      return route.abort();
+    });
+    await page.goto(url);
+    await page.locator("#status").filter({hasText:"自动重连中"}).waitFor({timeout:4000});
+    await page.waitForRequest(url+"live.mjpg",{timeout:9000});
+    await page.locator("#status").filter({hasText:"自动重连中"}).waitFor({timeout:4000});
+    await page.locator("#toggle").click();
+    await page.waitForTimeout(2500);
+    assert.equal(streams,2);
+    assert.equal(checks,2);
+    assert.equal(await page.locator("#status").textContent(),"已停止");
+    assert.deepEqual(errors,[]);
+  } finally {
+    await browser.close();
+  }
+});
 
 test("local pairing form, QR decoder and LAN validation", {timeout: 40000}, async () => {
-  const child = spawn(path.join(__dirname,"dist","xiaozhuaji-mcp.exe"), ["-headless"], {windowsHide:true});
+  const profile=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"fieldlens-web-"));
+  const child = spawn(process.env.LENS_CONNECTOR || path.join(__dirname,"dist","xiaozhuaji-mcp.exe"), ["-headless"], {windowsHide:true,env:{...process.env,LOCALAPPDATA:profile}});
   let browser;
   try {
     const [line] = await once(child.stderr,"data");
@@ -39,5 +74,7 @@ test("local pairing form, QR decoder and LAN validation", {timeout: 40000}, asyn
   } finally {
     child.stdin.end();
     if (browser) await browser.close();
+    if (child.exitCode===null) await once(child,"exit");
+    fs.rmSync(profile,{recursive:true,force:true});
   }
 });

@@ -41,6 +41,10 @@ type peer struct {
 	authority, mode, code string
 	tc                    *tailcat.Client
 	transport             *http.Transport
+	recheck               chan struct{}
+	agent                 bool
+	relay                 string
+	firstReady            chan struct{}
 }
 
 func fingerprint(k key.NodePublic) string {
@@ -107,15 +111,24 @@ func localSource(target netip.Addr) net.IP {
 }
 
 func connect(cfg pairing) (*peer, error) {
+	return connectWithKey(cfg, key.NodePrivate{})
+}
+
+func connectWithKey(cfg pairing, identity key.NodePrivate) (*peer, error) {
 	p := &peer{mode: cfg.Mode}
 	addr := strings.TrimSpace(cfg.Address)
 	switch cfg.Mode {
 	case "tailcat":
-		if err := checkInvite(tailcat.Addr(addr), strings.ToLower(strings.TrimSpace(cfg.Relay))); err != nil {
+		p.relay = strings.ToLower(strings.TrimSpace(cfg.Relay))
+		if err := checkInvite(tailcat.Addr(addr), p.relay); err != nil {
 			return nil, err
 		}
 		p.authority = phoneHost
 		p.tc = tailcat.NewClient(tailcat.Addr(addr))
+		if identity.IsZero() {
+			identity = key.NewNode()
+		}
+		p.tc.Key = identity
 		p.tc.Logf = logger.Discard
 		p.code = fingerprint(p.tc.PublicKey())
 	case "wifi":
@@ -133,6 +146,8 @@ func connect(cfg pairing) (*peer, error) {
 
 func (p *peer) init() {
 	p.ctx, p.cancel = context.WithCancel(context.Background())
+	p.recheck = make(chan struct{}, 1)
+	p.firstReady = make(chan struct{})
 	// No proxy, redirect, address selected by the model or automatic retry.
 	p.transport = &http.Transport{
 		DisableKeepAlives: true, DisableCompression: true, ResponseHeaderTimeout: 50 * time.Second,
@@ -156,17 +171,6 @@ func (p *peer) init() {
 			d := net.Dialer{LocalAddr: &net.TCPAddr{IP: src}}
 			return d.DialContext(ctx, "tcp4", addr)
 		},
-	}
-}
-
-// Best effort, only from a locally terminated, confirmed Tailcat session.
-// A lost network still leaves the phone's own expiry and foreground guard.
-func (p *peer) endSharing() {
-	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
-	defer cancel()
-	resp, err := p.request(ctx, "POST", "/session/end", nil, http.Header{"X-Fieldlens-Session": {"end"}})
-	if err == nil {
-		resp.Body.Close()
 	}
 }
 
@@ -238,10 +242,14 @@ type state struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
 type connector struct {
+	capture     bool // opt-in file capture, fixed before serving stdio
 	mu          sync.Mutex
 	current     *peer
+	store       *profile
+	stopping    bool
 	phase       string
 	preview     string
+	toolset     json.RawMessage // last catalog of this session, including during recovery
 	host, token string
 	open        func()
 	lastOpened  time.Time
@@ -251,7 +259,10 @@ func (c *connector) status() state {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if p := c.current; p != nil {
-		return state{c.phase, p.mode, p.code}
+		return state{Phase: c.phase, Mode: p.mode, Fingerprint: p.code}
+	}
+	if c.phase == "paused" {
+		return state{Phase: "idle"}
 	}
 	return state{Phase: c.phase}
 }
@@ -270,15 +281,16 @@ func (c *connector) disconnect(expected *peer, phase string) {
 		c.mu.Unlock()
 		return
 	}
-	end := c.phase == "ready" && phase == "idle" && p != nil && p.tc != nil
 	c.current = nil
 	c.phase = phase
 	c.preview = ""
+	c.toolset = nil
+	if p != nil {
+		p.cancel()
+	}
+	c.store.release()
 	c.mu.Unlock()
 	if p != nil {
-		if end {
-			p.endSharing()
-		}
 		p.close()
 	}
 }
@@ -288,66 +300,166 @@ func (c *connector) pair(cfg pairing) error {
 	if err != nil {
 		return err
 	}
+	return c.startPeer(p)
+}
+
+func (c *connector) startPeer(p *peer) error {
 	c.mu.Lock()
-	if c.current != nil {
+	old := c.current
+	// A fresh explicit invitation can replace a stranded invitation after
+	// the phone has revoked it. Never swap out a ready session.
+	if c.stopping || old != nil && !(p.tc != nil && old.tc != nil && p.tc.Server != old.tc.Server &&
+		(c.phase == "reconnecting" || c.phase == "restoring" || c.phase == "pending" && old.agent && p.agent)) {
 		c.mu.Unlock()
 		p.close()
 		return errors.New("请先断开当前会话")
 	}
+	if c.store != nil && p.tc != nil {
+		if err := c.store.acquire(); err != nil {
+			c.mu.Unlock()
+			p.close()
+			return err
+		}
+		// A user can pause the local connection, then explicitly deliver
+		// the same invitation again. The phone still expects our old key.
+		if saved, err := c.store.load(); err == nil && saved != nil && saved.Address == string(p.tc.Server) {
+			p.tc = &tailcat.Client{Server: p.tc.Server, Key: saved.Key, Logf: logger.Discard}
+			if !p.agent {
+				p.code = fingerprint(p.tc.PublicKey())
+			}
+		}
+		if err := c.store.save(p); err != nil {
+			if old == nil {
+				c.store.release()
+			}
+			c.mu.Unlock()
+			p.close()
+			return err
+		}
+	}
 	c.current = p
 	c.phase = "pending"
+	c.preview, c.toolset = "", nil
 	c.mu.Unlock()
+	if old != nil {
+		old.close()
+	}
 	go c.establish(p)
 	return nil
 }
-func (c *connector) establish(p *peer) {
-	wait := 12 * time.Second
-	if p.tc != nil {
-		wait = 2 * time.Minute
+
+var agentLink = regexp.MustCompile(`^FL1:([a-zA-Z0-9.-]{0,253}):(tc[-_a-zA-Z0-9]+)$`)
+
+// Connection data is delivered only via the MCP request on stdin. Keep
+// checkInvite's relay, address and TLS constraints.
+func (c *connector) joinAgent(ctx context.Context, link string) (*peer, error) {
+	if len(link) > 8450 {
+		return nil, errCode
 	}
-	ctx, cancel := context.WithTimeout(p.ctx, wait)
-	defer cancel()
-	for !p.probe(ctx) {
-		if p.tc == nil || ctx.Err() != nil {
-			c.disconnect(p, "failed")
-			return
-		}
-		select {
-		case <-ctx.Done():
-			c.disconnect(p, "failed")
-			return
-		case <-time.After(time.Second):
-		}
+	match := agentLink.FindStringSubmatch(link)
+	if match == nil || len(match[2]) < 18 {
+		return nil, errCode
 	}
+	p, err := connect(pairing{Mode: "tailcat", Address: match[2], Relay: match[1]})
+	if err != nil {
+		return nil, err
+	}
+	p.agent, p.code = true, ""
 	c.mu.Lock()
-	if p != c.current {
-		c.mu.Unlock()
-		return
-	}
-	c.phase = "ready"
+	old := c.current
 	c.mu.Unlock()
-	// Stop retaining the ephemeral key after the phone goes away.
-	if p.tc == nil {
-		return
+	if old != nil && old.agent && old.tc.Server == p.tc.Server {
+		// Duplicate delivery must not discard the key already pinned by the phone.
+		p.close()
+		p = old
+	} else if err = c.startPeer(p); err != nil {
+		return nil, err
 	}
-	misses := 0
+	timer := time.NewTimer(35 * time.Second)
+	defer timer.Stop()
+	tick := time.NewTicker(80 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		select {
+		case <-ctx.Done():
+			if p != old {
+				c.disconnect(p, "idle")
+			}
+			return nil, errConnection
 		case <-p.ctx.Done():
-			return
-		case <-time.After(15 * time.Second):
+			return nil, errConnection
+		case <-timer.C:
+			// Only bound this one stdio request. The same authenticated
+			// connector keeps trying without a deadline in the background.
+			return nil, errors.New("正在后台自动连接，请保持进程运行，稍后用无参数 devices 查询。")
+		case <-tick.C:
+			if c.active() == p {
+				return p, nil
+			}
 		}
-		ctx, cancel := context.WithTimeout(p.ctx, 6*time.Second)
-		_, err := p.rpc(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
-		cancel()
-		if err == nil {
-			misses = 0
-			continue
+	}
+}
+
+// Only the per-peer monitor performs retries. A tool failure can wake it,
+// but its request body is never queued, copied or replayed.
+func (c *connector) recoverPeer(p *peer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p != c.current || p.mode != "tailcat" || c.phase != "ready" {
+		return
+	}
+	c.phase = "reconnecting"
+	select {
+	case p.recheck <- struct{}{}:
+	default:
+	}
+}
+
+func (c *connector) establish(p *peer) {
+	for p.ctx.Err() == nil {
+		// Keep the same Tailcat client (and identity) across fresh TCP
+		// streams. Require a real devices response before reporting ready.
+		for delay := time.Second; !p.probe(p.ctx); delay = min(2*delay, 8*time.Second) {
+			if p.mode != "tailcat" {
+				c.disconnect(p, "failed")
+				return
+			}
+			select {
+			case <-p.ctx.Done():
+				return
+			case <-time.After(delay):
+			}
 		}
-		misses++
-		if misses == 2 {
-			c.disconnect(p, "lost")
+		c.mu.Lock()
+		if c.current != p {
+			c.mu.Unlock()
 			return
+		}
+		c.phase = "ready"
+		select {
+		case <-p.firstReady:
+		default:
+			close(p.firstReady)
+		}
+		c.mu.Unlock()
+		if p.mode != "tailcat" {
+			return
+		}
+	monitor:
+		for {
+			select {
+			case <-p.ctx.Done():
+				return
+			case <-p.recheck:
+				break monitor
+			case <-time.After(15 * time.Second):
+				ctx, cancel := context.WithTimeout(p.ctx, 6*time.Second)
+				_, err := p.rpc(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+				cancel()
+				if err != nil {
+					c.recoverPeer(p)
+				}
+			}
 		}
 	}
 }

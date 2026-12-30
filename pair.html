@@ -29,7 +29,7 @@ footer,a{font-size:12px;color:#93a8b8}footer{padding:14px 4px}a{text-decoration:
 <div id="setup">
 <nav><button aria-pressed="true" id="tc">Tailcat</button><button aria-pressed="false" id="lan">局域网</button></nav>
 <div id="tail">
-<p>在手机「连接设置」选择 Tailcat。保持取景界面在前台，用电脑摄像头扫描二维码，或粘贴配对码。</p>
+<p>旧版扫码请在手机「Tailcat MCP」选择「旧版扫码」，扫描二维码或粘贴配对码。通过「复制给 Agent」连接时无需此窗口。</p>
 <video id="video" hidden autoplay muted playsinline></video>
 <label>临时配对码<input id="address" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴手机生成的 tc… 配对码"></label>
 <details id="more"><summary>使用私有 DERP</summary><input id="relay" autocomplete="off" spellcheck="false" aria-label="私有 DERP 域名" placeholder="填写与手机一致的域名"></details>
@@ -43,7 +43,7 @@ footer,a{font-size:12px;color:#93a8b8}footer{padding:14px 4px}a{text-decoration:
 <div hidden id="session">
 <div id="code" hidden></div>
 <p id="detail"></p>
-<button id="quit">断开连接</button>
+<button id="quit">断开本机连接</button>
 </div>
 <div role="status" id="note"></div>
 </section>
@@ -70,13 +70,13 @@ function select(m){
 }
 $('tc').onclick=()=>select('tailcat');$('lan').onclick=()=>select('wifi');
 function display(state){
-  const pending=state.phase==='pending',ready=state.phase==='ready',active=pending||ready;
+  const pending=state.phase==='pending',ready=state.phase==='ready',retry=['reconnecting','restoring','busy'].includes(state.phase),active=pending||ready||retry;
   $('setup').hidden=active;$('session').hidden=!active;
-  $('title').textContent=ready?'手机已连接':pending?(state.fingerprint?'核对电脑指纹':'正在连接'):'连接手机';
+  $('title').textContent=retry?'正在自动重连':ready?'手机已连接':pending?(state.fingerprint?'核对电脑指纹':'正在连接'):'连接手机';
   $('code').hidden=!state.fingerprint;$('code').textContent=state.fingerprint||'';
   if(active){
     stopCamera();$('address').value='';message('');
-    $('detail').textContent=ready?(state.mode==='tailcat'?'Tailcat':'局域网')+' 已连接。请让智能体再次调用 devices。可以关闭本窗口。':state.fingerprint?'请在手机上核对这组指纹，完全一致才点「一致，允许」。等待时间为两分钟。':'请保持手机在前台。';
+    $('detail').textContent=state.phase==='busy'?'等待本机另一连接器退出。':retry?'请保持小爪机在前台，网络恢复后自动继续，无需再次配对。':ready?(state.mode==='tailcat'?'重启连接器会自动重连。在手机关闭 MCP 可撤销配对。':'局域网已连接。请保持小爪机在前台。可以关闭本窗口。'):state.fingerprint?'请在手机上核对这组指纹，完全一致才点「一致，允许」。新版小爪机共享不限时，断网自动重连。':'请保持手机在前台。';
   }else if(!busy && !$('note').textContent){
     if(state.phase==='failed')message('连接失败或已超时，请检查手机和中继后重新配对。');
     if(state.phase==='lost')message('共享已结束或连接中断，请重新连接。');

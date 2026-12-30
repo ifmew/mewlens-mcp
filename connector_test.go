@@ -1,16 +1,21 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/tailscale/tailcat"
 	"tailscale.com/tailcfg"
@@ -109,6 +114,79 @@ func TestStdio(t *testing.T) {
 	}
 }
 
+func TestAgentConnection(t *testing.T) {
+	c := &connector{phase: "idle", open: func() { t.Fatal("agent handoff opened the browser") }}
+	var list struct {
+		Tools []struct {
+			InputSchema struct{ Properties map[string]any }
+		}
+	}
+	if json.Unmarshal(catalog, &list) != nil || list.Tools[0].InputSchema.Properties["connection"] == nil {
+		t.Fatal("missing devices connection parameter")
+	}
+	for _, code := range []string{"FL1::tc-invalid-example-value", "https://bad.invalid", "FL1::tc" + strings.Repeat("x", 8192), "FL1:127.0.0.1:tc-invalid-value", "not-a-link"} {
+		b, _ := json.Marshal(map[string]any{"name": "devices", "arguments": map[string]string{"connection": code}})
+		v, f := c.handle(context.Background(), message{Method: "tools/call", Params: b})
+		out, _ := json.Marshal(v)
+		if f != nil || bytes.Contains(out, []byte(code)) || !bytes.Contains(out, []byte(`"isError":true`)) || c.current != nil {
+			t.Fatal("invalid handoff connected or leaked")
+		}
+	}
+}
+
+func TestCaptureOptIn(t *testing.T) {
+	ctx := context.Background()
+	q := message{Method: "tools/list"}
+	call := message{Method: "tools/call", Params: json.RawMessage(`{"name":"capture_status","arguments":{"device_id":"phone"}}`)}
+	for _, c := range []*connector{
+		{capture: true, phase: "pending", current: &peer{mode: "tailcat"}},
+		{capture: true, phase: "ready", current: &peer{mode: "wifi"}},
+		{capture: false, phase: "ready", current: &peer{mode: "tailcat"}},
+		{capture: true},
+	} {
+		v, e := c.handle(ctx, q)
+		if e != nil || !bytes.Equal(v.(json.RawMessage), catalog) {
+			t.Fatal("changed base catalog")
+		}
+		if _, e = c.handle(ctx, call); e == nil || e.Code != -32602 {
+			t.Fatal("capture should not run")
+		}
+	}
+}
+
+func TestCaptureCatalog(t *testing.T) {
+	var tools []any
+	entry := func(n string) map[string]any {
+		return map[string]any{"name": n, "inputSchema": map[string]string{"type": "object"}}
+	}
+	tools = append(tools, entry("extra"), entry("devices"))
+	raw := func() json.RawMessage { x, _ := json.Marshal(map[string]any{"tools": tools}); return x }
+	for name := range captureNames {
+		if !bytes.Equal(captureCatalog(raw()), catalog) {
+			t.Fatal("partial extension")
+		}
+		tools = append(tools, entry(name))
+	}
+	var result struct{ Tools []struct{ Name string } }
+	if json.Unmarshal(captureCatalog(raw()), &result) != nil || len(result.Tools) != 15 {
+		t.Fatal("expected 9+6")
+	}
+	for i, v := range result.Tools {
+		if i < 9 && !known[v.Name] || i >= 9 && !captureNames[v.Name] {
+			t.Fatal("wrong tool exposed")
+		}
+	}
+	tools = append(tools, entry("capture_file"))
+	if !bytes.Equal(captureCatalog(raw()), catalog) {
+		t.Fatal("duplicate name")
+	}
+	tools = tools[:len(tools)-1]
+	tools[2].(map[string]any)["inputSchema"] = nil
+	if !bytes.Equal(captureCatalog(raw()), catalog) {
+		t.Fatal("malformed extension")
+	}
+}
+
 func TestPreviewScopeAndCancellation(t *testing.T) {
 	const path = "/preview/b2358643-f097-4e11-b433-d061136c4293/"
 	p := &peer{authority: phoneHost}
@@ -138,8 +216,15 @@ func TestPreviewScopeAndCancellation(t *testing.T) {
 	check(path, 200)
 	check("/preview/current", 410)
 	check(path+"other", 404)
+	check(path+"tailcat", 404)
+	p.mode = "tailcat"
+	check(path+"tailcat", 204)
+	c.recoverPeer(p)
+	check(path+"tailcat", 503)
+	check("/preview/other/tailcat", 404)
 	c.disconnect(p, "lost")
 	check(path, 410)
+	check(path+"tailcat", 410)
 	if p.ctx.Err() == nil {
 		t.Fatal("active request context not cancelled")
 	}
@@ -163,4 +248,100 @@ func TestNoReplayOrRedirect(t *testing.T) {
 	if _, err := p.rpc(context.Background(), []byte("{}")); err == nil || calls != 1 {
 		t.Fatal("redirect or replay")
 	}
+}
+
+// Keep the real HTTP, monitor, retry timers and MCP dispatch. Only the
+// network is simulated, so a day-long outage fits in a unit test.
+func TestAutomaticReconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &peer{mode: "tailcat", authority: phoneHost}
+		p.init()
+		c := &connector{capture: true, open: func() { t.Error("unexpected browser") }}
+		var online atomic.Bool
+		var commands, probes atomic.Int32
+		p.transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				req, err := http.ReadRequest(bufio.NewReader(server))
+				if err != nil {
+					return
+				}
+				body, _ := io.ReadAll(req.Body)
+				req.Body.Close()
+				if bytes.Contains(body, []byte("act_and_observe")) {
+					commands.Add(1)
+					// Simulate losing the reply after an action was executed.
+					online.Store(false)
+					return
+				}
+				probes.Add(1)
+				if !online.Load() {
+					return
+				}
+				reply := `{"jsonrpc":"2.0","id":1,"result":{}}`
+				if bytes.Contains(body, []byte("devices")) {
+					reply = `{"id":1,"result":{"content":[{"text":"[{\"device_id\":\"phone\",\"network\":\"tailcat\",\"online\":true}]" }]}}`
+				}
+				fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(reply), reply)
+			}()
+			return client, nil
+		}
+		if err := c.startPeer(p); err != nil {
+			t.Fatal(err)
+		}
+		defer c.disconnect(nil, "idle")
+		expect := func(want string) {
+			t.Helper()
+			synctest.Wait()
+			if got := c.status().Phase; got != want {
+				t.Fatalf("phase %s, want %s", got, want)
+			}
+		}
+		time.Sleep(2 * time.Hour)
+		expect("pending")
+		online.Store(true)
+		time.Sleep(10 * time.Second)
+		expect("ready")
+		online.Store(false)
+		time.Sleep(100 * time.Second)
+		expect("reconnecting")
+		offline := func(name string) {
+			t.Helper()
+			v, f := c.handle(context.Background(), message{Method: "tools/call", Params: json.RawMessage(`{"name":"` + name + `","arguments":{}}`)})
+			if f != nil || !strings.Contains(fmt.Sprint(v), "自动重连") {
+				t.Fatalf("missing recovery status for %s", name)
+			}
+		}
+		offline("devices")
+		offline("capture_status")
+		offline("act_and_observe")
+		if commands.Load() != 0 {
+			t.Fatal("offline action queued or sent")
+		}
+		online.Store(true)
+		time.Sleep(10 * time.Second)
+		expect("ready")
+		offline("act_and_observe")
+		time.Sleep(24 * time.Hour)
+		expect("reconnecting")
+		online.Store(true)
+		time.Sleep(10 * time.Second)
+		expect("ready")
+		if c.active() != p || commands.Load() != 1 {
+			t.Fatal("peer replaced or action replayed")
+		}
+		online.Store(false)
+		time.Sleep(time.Minute)
+		expect("reconnecting")
+		c.disconnect(nil, "idle")
+		expect("idle")
+		count := probes.Load()
+		online.Store(true)
+		time.Sleep(2 * time.Hour)
+		expect("idle")
+		if probes.Load() != count || p.ctx.Err() == nil {
+			t.Fatal("continued retrying after explicit stop")
+		}
+	})
 }

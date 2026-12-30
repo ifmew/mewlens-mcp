@@ -236,6 +236,25 @@
     toggle.textContent = '重新连接';
   }
 
+  async function resume(current) {
+    if (current !== session) return;
+    stop('正在等待网络恢复');
+    const waiting = session = new AbortController();
+    toggle.textContent = '停止预览';
+    statusLabel.textContent = '自动重连中';
+    try {
+      while (session === waiting) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        if (session !== waiting) return;
+        const state = await fetch('tailcat', {signal:waiting.signal, cache:'no-store', mode:'same-origin'});
+        if (session !== waiting) return;
+        if (state.status === 204) { start(); return; }
+        if (state.status !== 503) break;
+      }
+    } catch {}
+    if (session === waiting) stop('预览已断开，请检查共享状态');
+  }
+
   async function connect(current, manual) {
     const options = { signal: current.signal, cache: 'no-store', mode: 'same-origin' };
     // An aborted socket can hold the single viewer slot until the next write or its 4 s timeout.
@@ -245,6 +264,10 @@
       const response = await fetch('live.mjpg', options);
       if (session !== current) return;
       if (response.ok) return response;
+      if (response.status === 502 || response.status === 503) {
+        resume(current);
+        return;
+      }
       if (response.status === 404 && manual) {
         // The phone issues a new URL on every MCP start. Only a click can renew it.
         manual = false;
@@ -279,7 +302,7 @@
         document.body.classList.remove('live');
         ctx.clearRect(0, 0, 960, 540);
         get('aside').textContent = statusLabel.textContent = '等待画面恢复';
-        watchdog = setTimeout(() => stop('画面超时，请检查手机共享状态'), 15000);
+        watchdog = setTimeout(() => resume(current), 15000);
       }, 1800);
     };
     arm();
@@ -298,7 +321,7 @@
       while (session === current) {
         const {value, done} = await reader.read();
         if (session !== current) return;
-        if (done) return stop('请在手机上返回取景、关闭弹窗后重新连接');
+        if (done) return resume(current);
         const next = new Uint8Array(buffer.length + value.length);
         next.set(buffer);
         next.set(value, buffer.length);
@@ -335,7 +358,7 @@
         }
       }
     } catch {
-      if (session === current) stop('连接已断开，请确认手机与电脑在同一网络，返回取景并开启 MCP 后重连');
+      if (session === current) resume(current);
     }
   }
   toggle.onclick = () => session ? stop('预览已停止') : start(true);
