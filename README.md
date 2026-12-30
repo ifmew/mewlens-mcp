@@ -1,15 +1,21 @@
 # 小爪机 MCP 连接器
 
-在 Windows x64 上将[小爪机 Android](https://github.com/ifmew/mewlens)接入支持 stdio MCP 的智能体。一个进程连接一部手机，提供状态查询、相机取景、蓝牙键鼠和语音工具。支持 Tailcat 自动重连与同网段 Wi-Fi 直连。
+在 Windows x64 上将[小爪机 Android](https://github.com/ifmew/mewlens)接入支持 stdio MCP 的智能体。一个进程连接一部手机，提供状态查询、相机取景、键鼠输入和语音工具。支持 Tailcat 自动重连与同网段 Wi-Fi 直连。
 
 **[下载 0.16.3 连接器](https://github.com/ifmew/mewlens-mcp/releases/download/v0.16.3/xiaozhuaji-mcp.exe)** · [校验文件](https://github.com/ifmew/mewlens-mcp/releases/download/v0.16.3/xiaozhuaji-mcp.exe.sha256) · [下载含 APK 的完整试用包](https://github.com/ifmew/mewlens/releases/download/v0.16.3/xiaozhuaji-0.16.3-trial.zip)
+
+## 键鼠接收器与连接器的分工
+
+现场操作键鼠时，请把 [EmulStick 仿真键鼠接收器](https://github.com/ifmew/mewlens/blob/main/docs/emulstick.md) 插在目标电脑的 USB 口。手机通过蓝牙连接接收器，目标电脑无需开启蓝牙，也无需安装这个 EXE。**手机原生蓝牙 HID 直连电脑仅用于本地测试。** 单独取景、拍照或对讲无需接收器。
+
+`xiaozhuaji-mcp.exe` 运行在智能体所在的 Windows 电脑上。手机连接 MCP 后，另点「选择电脑 → EmulStick · 搜索 USB 接收器」，核对地址末四位后连接。使用接收器时无需从目标电脑添加手机。
 
 ## 连接手机
 
 1. 把 `xiaozhuaji-mcp.exe` 放在固定目录。由 MCP 客户端以 stdio 启动，首次使用建议加 `-capture`。无需双击程序。
 2. 打开 Android 0.16.3，保持手机在前台。在「帮助」里点「复制给 Agent」，把整段内容发给可信的私密会话。
 3. 智能体首次调用 `devices` 时传入邀请中的 `connection`。同一进程随后用 `devices({})` 检查 `online`、`sharing` 和 `camera`。不需要扫码或在手机上再次接听。
-4. 先用 `take_photo({"device_id":"phone"})` 确认测试画面。如果要发键鼠操作，请先核对蓝牙目标、焦点和输入法。
+4. 先用 `take_photo({"device_id":"phone"})` 确认测试画面。操作键鼠前先核对接收器、输入焦点和输入法，并检查 `keyboard` 和 `pointer` 均已就绪。
 
 使用 Codex CLI 时，在 EXE 所在目录打开 PowerShell 并执行一次，然后重启客户端。
 
