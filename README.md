@@ -1,21 +1,37 @@
 # 小爪机 MCP 连接器
 
-在 Windows x64 上将[小爪机 Android](https://github.com/ifmew/mewlens)接入支持 stdio MCP 的智能体。一个进程连接一部手机，提供状态查询、相机取景、键鼠输入和语音工具。支持 Tailcat 自动重连与同网段 Wi-Fi 直连。
+**让 Windows 上的 AI 编程助手自己拍下一张照片。**
+
+远端拿到报错的照片，想接着看对应的代码。看完代码，又想知道谁调用了这个方法。每多一个问题，现场同事就要再找一次位置、拍一张照片、发回去。等修改建议传到现场，还得手动改完、跑一遍测试，再拍结果。
+
+把装有[小爪机](https://github.com/ifmew/mewlens)的 Android 手机架在屏幕前，在**智能体所在的 Windows x64 电脑**上启动连接器。智能体就能通过 stdio MCP 调用手机相机，按需拍照、核对结果。
+
+每个连接器进程连接一部手机，支持 Tailcat 自动重连与同网段 Wi-Fi 直连。手机与连接器之间需要网络连接，隔离环境里的目标电脑无需联网，也无需安装连接器。
 
 **[下载 0.16.4 连接器](https://github.com/ifmew/mewlens-mcp/releases/download/v0.16.4/xiaozhuaji-mcp.exe)** · [校验文件](https://github.com/ifmew/mewlens-mcp/releases/download/v0.16.4/xiaozhuaji-mcp.exe.sha256) · [下载含 APK 的完整试用包](https://github.com/ifmew/mewlens/releases/download/v0.16.4/xiaozhuaji-0.16.4-trial.zip)
 
-## 键鼠接收器与连接器的分工
+## 一次排查中，哪些事可以交给助手？
 
-现场操作键鼠时，请把 [EmulStick 仿真键鼠接收器](https://github.com/ifmew/mewlens/blob/main/docs/emulstick.md) 插在目标电脑的 USB 口。手机通过蓝牙连接接收器，目标电脑无需开启蓝牙，也无需安装这个 EXE。**手机原生蓝牙 HID 直连电脑仅用于本地测试。** 单独取景、拍照或对讲无需接收器。
+| 远端想确认的事 | 助手可以怎么做 |
+| --- | --- |
+| 这行代码到底写了什么？ | 用 `take_photo` 拍摄当前画面。小字看不清时，传入 `hd=true` 再拍一张。 |
+| 调用这个方法时传了什么参数？ | 由现场人员打开调用处，助手自行拍照。获准操作键鼠后，助手也可以通过 `act_and_observe` 在编辑器里查找，逐步核对画面。 |
+| 刚才的改动生效了吗？ | 现场人员确认改动并重跑测试后，助手重新拍摄输出，对照前后结果。若已获准代为操作，助手也能用键鼠重跑指定测试。 |
 
-`xiaozhuaji-mcp.exe` 运行在智能体所在的 Windows 电脑上。手机连接 MCP 后，另点「选择电脑 → EmulStick · 搜索 USB 接收器」，核对地址末四位后连接。使用接收器时无需从目标电脑添加手机。
+请先确认现场允许拍屏和共享，并允许所选模型处理画面。只需看图时，请保持手机与键鼠断开。语音对讲另需现场许可。
+
+现场允许外接 USB 设备和远程输入时，把 [EmulStick 仿真键鼠接收器](https://github.com/ifmew/mewlens/blob/main/docs/emulstick.md) 插到**目标电脑**上。在手机上点「选择电脑 → EmulStick · 搜索 USB 接收器」，核对地址末四位后连接。手机通过蓝牙连接接收器，目标电脑会识别 USB 键盘和鼠标，无需开启蓝牙。**手机原生蓝牙 HID 直连电脑仅用于本地测试。**
 
 ## 连接手机
 
 1. 把 `xiaozhuaji-mcp.exe` 放在固定目录。由 MCP 客户端以 stdio 启动，首次使用建议加 `-capture`。无需双击程序。
 2. 打开 Android 0.16.4，保持手机在前台。在「帮助」里点「复制给 Agent」，把整段内容发给可信的私密会话。
 3. 智能体首次调用 `devices` 时传入邀请中的 `connection`。同一进程随后用 `devices({})` 检查 `online`、`sharing` 和 `camera`。不需要扫码或在手机上再次接听。
-4. 先用 `take_photo({"device_id":"phone"})` 确认测试画面。操作键鼠前先核对接收器、输入焦点和输入法，并检查 `keyboard` 和 `pointer` 均已就绪。
+4. 先用 `take_photo({"device_id":"phone"})` 确认测试画面。可以打开一份不含敏感信息的测试报告，让助手试着回答下面的问题。
+
+> 请找出画面中第一个失败的用例，把预期值和实际值列成两栏。看不清就用高清模式再拍一张，仍看不清再告诉我需要放大哪几行。先不要操作键鼠。
+
+如需操作键鼠，请先核对接收器、输入焦点和输入法，并检查 `keyboard` 和 `pointer` 均已就绪。
 
 使用 Codex CLI 时，在 EXE 所在目录打开 PowerShell 并执行一次，然后重启客户端。
 
