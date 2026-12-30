@@ -1,0 +1,104 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check tracked files and scan Git history
+        run: |
+          python -B .github/check_sources.py
+          if ($LASTEXITCODE) { throw 'Source check failed' }
+          $zip = "$env:RUNNER_TEMP\gitleaks.zip"
+          Invoke-WebRequest 'https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_windows_x64.zip' -OutFile $zip -MaximumRetryCount 3
+          if ((Get-FileHash $zip).Hash -ne 'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e') { throw 'Incorrect scanner digest' }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP\gitleaks"
+          & "$env:RUNNER_TEMP\gitleaks\gitleaks.exe" git --redact=100 --no-banner --ignore-gitleaks-allow '--log-opts=--all --full-history' .
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: go.sum
+      - name: Verify dependencies and test Go
+        working-directory: ./
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          go mod download
+          go mod verify
+          go test -mod=readonly -count=1 ./...
+          go vet -mod=readonly ./...
+          git diff --exit-code -- go.mod go.sum
+      - name: Prepare offline test dependencies
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check mcp==1.30.0
+          npm install --prefix "$env:RUNNER_TEMP\web" --ignore-scripts --no-audit --no-fund playwright@1.57.0
+          "NODE_PATH=$env:RUNNER_TEMP\web\node_modules" >> $env:GITHUB_ENV
+      - name: Check version, notices and build Windows x64
+        env:
+          CGO_ENABLED: '0'
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = [regex]::Match((Get-Content main.go -Raw),'const version = "([0-9.]+)"').Groups[1].Value
+          if (!$version -or ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version")) { throw 'Version mismatch' }
+          $notices = "$env:RUNNER_TEMP\notices.txt"
+          .\notices.ps1 -Target $notices
+          if ((Get-FileHash $notices).Hash -ne (Get-FileHash THIRD_PARTY.txt).Hash) { throw 'Update THIRD_PARTY.txt' }
+          .\build.ps1
+          if ((Get-Content dist\xiaozhuaji-mcp.exe.sha256 -Raw).Trim() -ne "$((Get-FileHash dist\xiaozhuaji-mcp.exe).Hash)  xiaozhuaji-mcp.exe") { throw 'EXE checksum mismatch' }
+      - name: Check stdio, pairing and live preview
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -B smoke.py
+          node --test pair.test.cjs
+      - name: Store verified build outputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: |
+            dist/xiaozhuaji-mcp.exe
+            dist/xiaozhuaji-mcp.exe.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+      - name: Prepare a release for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tr -d '\r' < xiaozhuaji-mcp.exe.sha256 | sha256sum --check
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --draft --prerelease --title "小爪机 MCP $GITHUB_REF_NAME" \
+            --notes "Windows x64" xiaozhuaji-mcp.exe xiaozhuaji-mcp.exe.sha256
