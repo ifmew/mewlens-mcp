@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "devices",
-      "description": "首次配对传小爪机帮助中复制的 connection。断网或 EXE 重启后自动重连，无参数查询相机、pointer 和 keyboard。发键前确认 keyboard 为 true。请勿回显连接信息。",
+      "description": "首次配对传小爪机帮助中复制的 connection。断网、手机重开 MCP 或 EXE 重启后自动重连。手机移除连接后停止重试。无参数查询相机、pointer 和 keyboard。发键前确认 keyboard 为 true。请勿回显连接信息。",
       "inputSchema": {
         "type": "object",
         "properties": {

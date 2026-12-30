@@ -70,6 +70,16 @@ test("local pairing form, QR decoder and LAN validation", {timeout: 40000}, asyn
     await page.fill("#ip","127.0.0.1");
     await page.click("#go");
     await page.getByText(/仅接受本机/).waitFor();
+    let phase="suspended";
+    await page.route("**/status",route=>route.fulfill({json:{phase,mode:"tailcat",fingerprint:"test-only"}}));
+    await page.locator("#title").filter({hasText:"手机已关闭 MCP"}).waitFor({timeout:5000});
+    assert.equal(await page.locator("#code").isVisible(),false);
+    assert.equal(await page.locator("#setup").isVisible(),false);
+    phase="ready";
+    await page.locator("#detail").filter({hasText:"连接管理"}).waitFor({timeout:5000});
+    phase="removed";
+    await page.locator("#note").filter({hasText:"已停止重试"}).waitFor({timeout:5000});
+    assert.equal(await page.locator("#setup").isVisible(),true);
     assert.deepEqual(errors,[]);
   } finally {
     child.stdin.end();

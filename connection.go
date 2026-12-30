@@ -26,6 +26,8 @@ const maxRequest = 512 << 10
 const maxReply = 32 << 20
 
 var errConnection = errors.New("无法连接小爪机，请检查共享状态")
+var errSuspended = errors.New("手机已关闭 MCP，连接已保留。重新开启后会自动重连，本次请求未执行。")
+var errRemoved = errors.New("手机已移除连接，已停止重试。再次连接请使用手机帮助中的新邀请。")
 var errCode = errors.New("配对码无效，请使用小爪机刚生成的完整配对码")
 var publicDERP = regexp.MustCompile(`^tc[0-9]+[a-z]*\.ipn\.dev$`)
 var hostname = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$`)
@@ -202,6 +204,20 @@ func (p *peer) rpc(ctx context.Context, data []byte) (json.RawMessage, error) {
 		return nil, errConnection
 	}
 	defer resp.Body.Close()
+	// Only an explicit response from the paired Tailcat phone can suspend
+	// or retire this pairing. HTTP status alone, Wi-Fi and EOF never can.
+	if p.mode == "tailcat" {
+		switch resp.Header.Get("X-FieldLens-Session") {
+		case "suspended":
+			if resp.StatusCode == http.StatusServiceUnavailable {
+				return nil, errSuspended
+			}
+		case "removed":
+			if resp.StatusCode == http.StatusGone {
+				return nil, errRemoved
+			}
+		}
+	}
 	if resp.StatusCode != 200 {
 		return nil, errConnection
 	}
@@ -216,12 +232,12 @@ func (p *peer) rpc(ctx context.Context, data []byte) (json.RawMessage, error) {
 	return envelope.Result, nil
 }
 
-func (p *peer) probe(ctx context.Context) bool {
+func (p *peer) probe(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if p.tc != nil {
 		if _, err := p.tc.Ping(ctx); err != nil {
-			return false
+			return errConnection
 		}
 	}
 	raw, err := p.rpc(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"devices","arguments":{}}}`))
@@ -231,9 +247,15 @@ func (p *peer) probe(ctx context.Context) bool {
 		Network string
 		Online  bool
 	}
-	return err == nil && json.Unmarshal(raw, &answer) == nil && len(answer.Content) == 1 &&
+	if err != nil {
+		return err
+	}
+	if json.Unmarshal(raw, &answer) == nil && len(answer.Content) == 1 &&
 		json.Unmarshal([]byte(answer.Content[0].Text), &devices) == nil && len(devices) == 1 &&
-		devices[0].ID == "phone" && devices[0].Network == p.mode && devices[0].Online
+		devices[0].ID == "phone" && devices[0].Network == p.mode && devices[0].Online {
+		return nil
+	}
+	return errConnection
 }
 
 type state struct {
@@ -387,12 +409,18 @@ func (c *connector) joinAgent(ctx context.Context, link string) (*peer, error) {
 			}
 			return nil, errConnection
 		case <-p.ctx.Done():
+			if c.status().Phase == "removed" {
+				return nil, errRemoved
+			}
 			return nil, errConnection
 		case <-timer.C:
 			// Only bound this one stdio request. The same authenticated
 			// connector keeps trying without a deadline in the background.
 			return nil, errors.New("正在后台自动连接，请保持进程运行，稍后用无参数 devices 查询。")
 		case <-tick.C:
+			if c.status().Phase == "suspended" {
+				return nil, errSuspended
+			}
 			if c.active() == p {
 				return p, nil
 			}
@@ -403,33 +431,112 @@ func (c *connector) joinAgent(ctx context.Context, link string) (*peer, error) {
 // Only the per-peer monitor performs retries. A tool failure can wake it,
 // but its request body is never queued, copied or replayed.
 func (c *connector) recoverPeer(p *peer) {
+	c.peerFailure(p, errConnection)
+}
+
+// Invoked by the monitor and by foreground requests. A late response
+// from an earlier phone must not delete a replacement peer's profile.
+func (c *connector) peerFailure(p *peer, err error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if p != c.current || p.mode != "tailcat" || c.phase != "ready" {
+	if p != c.current || p.mode != "tailcat" {
+		c.mu.Unlock()
 		return
 	}
-	c.phase = "reconnecting"
-	select {
-	case p.recheck <- struct{}{}:
-	default:
+	if err == errRemoved {
+		saved := c.store.forget(p) == nil
+		c.current, c.phase, c.preview, c.toolset = nil, "removed", "", nil
+		if !saved {
+			c.phase = "remove_failed"
+		}
+		c.store.release()
+		c.mu.Unlock()
+		if saved {
+			ctx, cancel := context.WithTimeout(p.ctx, 3*time.Second)
+			if resp, e := p.request(ctx, "POST", "/session/removed", nil, http.Header{"X-FieldLens-Session": {"removed"}}); e == nil {
+				resp.Body.Close()
+			}
+			cancel()
+		}
+		p.close()
+		return
+	}
+	defer c.mu.Unlock()
+	wake := c.phase == "ready"
+	if err == errSuspended {
+		c.phase, c.preview = "suspended", ""
+		select {
+		case <-p.firstReady:
+		default:
+			close(p.firstReady)
+		}
+	} else if wake || c.phase == "suspended" {
+		c.phase = "reconnecting"
+	}
+	if wake {
+		select {
+		case p.recheck <- struct{}{}:
+		default:
+		}
 	}
 }
 
+func (p *peer) heartbeat() error {
+	ctx, cancel := context.WithTimeout(p.ctx, 6*time.Second)
+	defer cancel()
+	_, err := p.rpc(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	return err
+}
+
 func (c *connector) establish(p *peer) {
+	delay := time.Second
 	for p.ctx.Err() == nil {
-		// Keep the same Tailcat client (and identity) across fresh TCP
-		// streams. Require a real devices response before reporting ready.
-		for delay := time.Second; !p.probe(p.ctx); delay = min(2*delay, 8*time.Second) {
+		c.mu.Lock()
+		if c.current != p {
+			c.mu.Unlock()
+			return
+		}
+		phase := c.phase
+		c.mu.Unlock()
+		if phase == "ready" || phase == "suspended" {
+			// During a deliberate pause only a small status heartbeat is
+			// sent. No device queries or tool calls until the phone reopens.
+			select {
+			case <-p.ctx.Done():
+				return
+			case <-p.recheck:
+				continue
+			case <-time.After(5 * time.Second):
+			}
+			if err := p.heartbeat(); err != nil {
+				c.peerFailure(p, err)
+				continue
+			}
+			if phase == "ready" {
+				continue
+			}
+		}
+		// Always verify devices before enabling tools, including after a pause.
+		if err := p.probe(p.ctx); err != nil {
 			if p.mode != "tailcat" {
 				c.disconnect(p, "failed")
 				return
+			}
+			c.peerFailure(p, err)
+			if err == errRemoved {
+				return
+			}
+			if err == errSuspended {
+				continue
 			}
 			select {
 			case <-p.ctx.Done():
 				return
 			case <-time.After(delay):
 			}
+			delay = min(2*delay, 8*time.Second)
+			continue
 		}
+		delay = time.Second
 		c.mu.Lock()
 		if c.current != p {
 			c.mu.Unlock()
@@ -444,22 +551,6 @@ func (c *connector) establish(p *peer) {
 		c.mu.Unlock()
 		if p.mode != "tailcat" {
 			return
-		}
-	monitor:
-		for {
-			select {
-			case <-p.ctx.Done():
-				return
-			case <-p.recheck:
-				break monitor
-			case <-time.After(15 * time.Second):
-				ctx, cancel := context.WithTimeout(p.ctx, 6*time.Second)
-				_, err := p.rpc(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
-				cancel()
-				if err != nil {
-					c.recoverPeer(p)
-				}
-			}
 		}
 	}
 }

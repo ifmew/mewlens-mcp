@@ -250,6 +250,124 @@ func TestNoReplayOrRedirect(t *testing.T) {
 	}
 }
 
+func TestSessionSignalsRequireTailcatAndExactStatus(t *testing.T) {
+	for _, tc := range []struct {
+		mode, signal string
+		code         int
+		want         error
+	}{
+		{"wifi", "removed", 410, errConnection},
+		{"wifi", "suspended", 503, errConnection},
+		{"tailcat", "", 410, errConnection},
+		{"tailcat", "removed", 503, errConnection},
+		{"tailcat", "suspended", 410, errConnection},
+		{"tailcat", "removed", 410, errRemoved},
+		{"tailcat", "suspended", 503, errSuspended},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-FieldLens-Session", tc.signal)
+			w.WriteHeader(tc.code)
+		}))
+		p := &peer{mode: tc.mode, authority: strings.TrimPrefix(server.URL, "http://")}
+		p.init()
+		p.transport.DialContext = nil
+		_, err := p.rpc(context.Background(), []byte("{}"))
+		p.close()
+		server.Close()
+		if err != tc.want {
+			t.Fatalf("unexpected signal from %s %s %d", tc.mode, tc.signal, tc.code)
+		}
+	}
+}
+
+func TestCloseResumeAndRemove(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &peer{mode: "tailcat", authority: phoneHost}
+		p.init()
+		c := &connector{capture: true, open: func() { t.Error("unexpected browser") }}
+		var status, probes, pings, acks atomic.Int32
+		p.transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				req, err := http.ReadRequest(bufio.NewReader(server))
+				if err != nil {
+					return
+				}
+				body, _ := io.ReadAll(req.Body)
+				req.Body.Close()
+				if req.URL.Path == "/session/removed" && req.Header.Get("X-FieldLens-Session") == "removed" && req.ContentLength == 0 {
+					acks.Add(1)
+					fmt.Fprint(server, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+					return
+				}
+				var reply string
+				switch {
+				case bytes.Contains(body, []byte("devices")):
+					probes.Add(1)
+					reply = `{"id":1,"result":{"content":[{"text":"[{\"device_id\":\"phone\",\"network\":\"tailcat\",\"online\":true}]" }]}}`
+				case bytes.Contains(body, []byte("ping")):
+					pings.Add(1)
+					reply = `{"id":1,"result":{}}`
+				default:
+					t.Error("unexpected tool request while suspended")
+					return
+				}
+				switch status.Load() {
+				case 503:
+					fmt.Fprint(server, "HTTP/1.1 503 Service Unavailable\r\nX-FieldLens-Session: suspended\r\nContent-Length: 0\r\n\r\n")
+				case 410:
+					fmt.Fprint(server, "HTTP/1.1 410 Gone\r\nX-FieldLens-Session: removed\r\nContent-Length: 0\r\n\r\n")
+				default:
+					fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(reply), reply)
+				}
+			}()
+			return client, nil
+		}
+		if err := c.startPeer(p); err != nil {
+			t.Fatal(err)
+		}
+		defer c.disconnect(nil, "idle")
+		synctest.Wait()
+		if c.active() != p {
+			t.Fatal("did not connect")
+		}
+		status.Store(503)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if c.status().Phase != "suspended" || c.active() != nil || probes.Load() != 1 || pings.Load() < 2 {
+			t.Fatal("close was treated as a network outage")
+		}
+		q := message{Method: "tools/call", Params: json.RawMessage(`{"name":"take_photo","arguments":{"device_id":"phone"}}`)}
+		v, _ := c.handle(context.Background(), q)
+		if !strings.Contains(fmt.Sprint(v), "已关闭 MCP") {
+			t.Fatal("missing pause status")
+		}
+		status.Store(200)
+		time.Sleep(8 * time.Second)
+		synctest.Wait()
+		if c.active() != p || probes.Load() != 2 {
+			t.Fatal("did not revalidate devices on resume")
+		}
+		c.peerFailure(&peer{mode: "tailcat"}, errRemoved)
+		if c.active() != p {
+			t.Fatal("stale peer removed current profile")
+		}
+		status.Store(410)
+		time.Sleep(16 * time.Second)
+		synctest.Wait()
+		if c.status().Phase != "removed" || acks.Load() != 1 || p.ctx.Err() == nil {
+			t.Fatal("removal not acknowledged")
+		}
+		count := pings.Load()
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+		if probes.Load() != 2 || count != pings.Load() || acks.Load() != 1 {
+			t.Fatal("retried after removal")
+		}
+	})
+}
+
 // Keep the real HTTP, monitor, retry timers and MCP dispatch. Only the
 // network is simulated, so a day-long outage fits in a unit test.
 func TestAutomaticReconnect(t *testing.T) {

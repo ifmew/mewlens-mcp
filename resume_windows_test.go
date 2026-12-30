@@ -57,6 +57,33 @@ func TestWindowsProfile(t *testing.T) {
 		t.Fatal("restored a different identity")
 	}
 	q.close()
+	if other.forget(p) != nil || other.save(p) != errRemoved {
+		t.Fatal("old invitation accepted after removal")
+	}
+	if _, err := os.Stat(other.path); !os.IsNotExist(err) {
+		t.Fatal("pairing was not deleted")
+	}
+	other.release()
+	removed := &connector{store: s, phase: "idle"}
+	removed.resumeOnStart(context.Background())
+	if removed.status().Phase != "removed" || s.lock != nil || removed.current != nil {
+		t.Fatal("retried a removed connection on restart")
+	}
+	if other.acquire() != nil {
+		t.Fatal("profile still busy")
+	}
+	ci.PresharedKey = tailcat.NewPresharedKey()
+	next, err := connect(pairing{Mode: "tailcat", Address: string(ci.Addr())})
+	if err != nil {
+		t.Fatal("replacement invitation")
+	}
+	defer next.close()
+	if other.save(next) != nil {
+		t.Fatal("fresh explicit invitation rejected")
+	}
+	if a, e := other.load(); e != nil || a.Address != string(next.tc.Server) {
+		t.Fatal("fresh invitation not saved")
+	}
 	if os.WriteFile(s.path, []byte("invalid local record"), 0600) != nil {
 		t.Fatal("test setup")
 	}

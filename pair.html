@@ -70,16 +70,18 @@ function select(m){
 }
 $('tc').onclick=()=>select('tailcat');$('lan').onclick=()=>select('wifi');
 function display(state){
-  const pending=state.phase==='pending',ready=state.phase==='ready',retry=['reconnecting','restoring','busy'].includes(state.phase),active=pending||ready||retry;
+  const paused=state.phase==='suspended',pending=state.phase==='pending',ready=state.phase==='ready',retry=['reconnecting','restoring','busy'].includes(state.phase),active=pending||ready||retry||paused;
   $('setup').hidden=active;$('session').hidden=!active;
-  $('title').textContent=retry?'正在自动重连':ready?'手机已连接':pending?(state.fingerprint?'核对电脑指纹':'正在连接'):'连接手机';
-  $('code').hidden=!state.fingerprint;$('code').textContent=state.fingerprint||'';
+  $('title').textContent=paused?'手机已关闭 MCP':retry?'正在自动重连':ready?'手机已连接':pending?(state.fingerprint?'核对电脑指纹':'正在连接'):'连接手机';
+  $('code').hidden=!pending||!state.fingerprint;$('code').textContent=pending&&state.fingerprint||'';
   if(active){
     stopCamera();$('address').value='';message('');
-    $('detail').textContent=state.phase==='busy'?'等待本机另一连接器退出。':retry?'请保持小爪机在前台，网络恢复后自动继续，无需再次配对。':ready?(state.mode==='tailcat'?'重启连接器会自动重连。在手机关闭 MCP 可撤销配对。':'局域网已连接。请保持小爪机在前台。可以关闭本窗口。'):state.fingerprint?'请在手机上核对这组指纹，完全一致才点「一致，允许」。新版小爪机共享不限时，断网自动重连。':'请保持手机在前台。';
+    $('detail').textContent=paused?'连接已保留。手机重新开启 MCP 后会自动重连。':state.phase==='busy'?'等待本机另一连接器退出。':retry?'请保持小爪机在前台，网络恢复后自动继续，无需再次配对。':ready?(state.mode==='tailcat'?'关闭 MCP 会保留连接。要永久退出，请在手机「连接管理」移除连接。':'局域网已连接。请保持小爪机在前台。可以关闭本窗口。'):state.fingerprint?'请在手机上核对这组指纹，完全一致才点「一致，允许」。新版小爪机共享不限时，断网自动重连。':'请保持手机在前台。';
   }else if(!busy && !$('note').textContent){
     if(state.phase==='failed')message('连接失败或已超时，请检查手机和中继后重新配对。');
     if(state.phase==='lost')message('共享已结束或连接中断，请重新连接。');
+    if(state.phase==='removed')message('手机已移除连接，已停止重试。再次连接需要新的邀请。');
+    if(state.phase==='remove_failed')message('手机已移除连接，已停止重试。本机记录清理失败，请检查用户目录。');
   }
 }
 async function request(action,data={}){

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -71,6 +73,9 @@ func (s *profile) load() (*savedLink, error) {
 	}
 	f, err := os.Open(s.path)
 	if errors.Is(err, os.ErrNotExist) {
+		if s.removed("") {
+			return nil, errRemoved
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -90,7 +95,35 @@ func (s *profile) load() (*savedLink, error) {
 	if json.Unmarshal(raw, &info) != nil || info.Version != 1 || info.Key.IsZero() || info.Address == "" {
 		return nil, errStore
 	}
+	if s.removed(info.Address) {
+		return nil, errRemoved
+	}
 	return &info, nil
+}
+
+// Keep only a digest of the last removed address. A stale message in chat
+// must not restart retries, even if the EXE died just before deleting the file.
+func (s *profile) removed(address string) bool {
+	data, err := os.ReadFile(s.path + ".removed")
+	sum := sha256.Sum256([]byte(address))
+	return err == nil && len(data) == len(sum) && (address == "" || bytes.Equal(data, sum[:]))
+}
+
+func (s *profile) forget(p *peer) error {
+	if s == nil {
+		return nil
+	}
+	if s.lock == nil || p.tc == nil {
+		return errStore
+	}
+	sum := sha256.Sum256([]byte(p.tc.Server))
+	if err := writeProfile(s.path+".removed", sum[:]); err != nil {
+		return err
+	}
+	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errStore
+	}
+	return nil
 }
 
 // Commit before the first dial. Being killed between the phone accepting
@@ -98,6 +131,9 @@ func (s *profile) load() (*savedLink, error) {
 func (s *profile) save(p *peer) error {
 	if s.lock == nil || p.tc == nil || p.tc.Key.IsZero() {
 		return errStore
+	}
+	if s.removed(string(p.tc.Server)) {
+		return errRemoved
 	}
 	raw, err := json.Marshal(savedLink{1, string(p.tc.Server), p.relay, p.tc.Key, p.agent})
 	if err != nil {
@@ -108,7 +144,11 @@ func (s *profile) save(p *peer) error {
 	if err != nil || len(data) == 0 {
 		return errStore
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.path), ".tailcat-*.tmp")
+	return writeProfile(s.path, data)
+}
+
+func writeProfile(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".tailcat-*.tmp")
 	if err != nil {
 		return errStore
 	}
@@ -117,7 +157,7 @@ func (s *profile) save(p *peer) error {
 	if err == nil {
 		err = f.Sync()
 	}
-	if f.Close() != nil || err != nil || os.Rename(f.Name(), s.path) != nil {
+	if f.Close() != nil || err != nil || os.Rename(f.Name(), path) != nil {
 		return errStore
 	}
 	return nil
@@ -141,6 +181,9 @@ func (c *connector) resume() error {
 	if err != nil || info == nil {
 		c.store.release()
 		c.phase = "idle"
+		if err == errRemoved {
+			c.phase = "removed"
+		}
 		return err
 	}
 	p, err := connectWithKey(pairing{Mode: "tailcat", Address: info.Address, Relay: info.Relay}, info.Key)

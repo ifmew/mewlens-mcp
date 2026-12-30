@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const version = "0.16.3"
+const version = "0.16.4"
 
 //go:embed tools.json
 var catalog json.RawMessage
@@ -109,7 +109,7 @@ func (c *connector) handle(ctx context.Context, m message) (any, *fault) {
 		default:
 			v = "2025-11-25"
 		}
-		return map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "xiaozhuaji-mcp", "title": "小爪机", "version": version}, "instructions": "首次配对时将手机帮助中的 connection 传给 devices，勿回显或记录。断网或 EXE 重启后自动重连，直接调用 devices({})，无需再次索取连接信息。设备 ID 为 phone。操作前先看图核对焦点和输入法，结果不明时勿重发。"}, nil
+		return map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "xiaozhuaji-mcp", "title": "小爪机", "version": version}, "instructions": "首次配对时将手机帮助中的 connection 传给 devices，勿回显或记录。断网、手机重开 MCP 或 EXE 重启后自动重连，直接调用 devices({})。手机已移除连接时停止重试。设备 ID 为 phone。操作前先看图核对焦点和输入法，结果不明时勿重发。"}, nil
 	case "ping":
 		return struct{}{}, nil
 	case "tools/list":
@@ -126,7 +126,7 @@ func (c *connector) handle(ctx context.Context, m message) (any, *fault) {
 				}
 				c.mu.Unlock()
 			} else if ctx.Err() == nil {
-				c.recoverPeer(p)
+				c.peerFailure(p, err)
 			}
 		}
 		c.mu.Lock()
@@ -168,6 +168,12 @@ func (c *connector) handle(ctx context.Context, m message) (any, *fault) {
 		}
 		if p == nil && (known[params.Name] || c.capture && captureNames[params.Name]) {
 			switch c.status().Phase {
+			case "suspended":
+				return toolError(errSuspended.Error()), nil
+			case "removed":
+				return toolError(errRemoved.Error()), nil
+			case "remove_failed":
+				return toolError("手机已移除连接，本次已停止重试。本机记录清理失败，请检查用户目录。"), nil
 			case "reconnecting", "restoring":
 				return toolError("Tailcat 正在自动重连，本次请求未发送。稍后用无参数 devices 查询。"), nil
 			case "busy":
@@ -192,6 +198,10 @@ func (c *connector) handle(ctx context.Context, m message) (any, *fault) {
 			result, err = c.publish(p, result)
 		}
 		if err != nil {
+			if err == errSuspended || err == errRemoved {
+				c.peerFailure(p, err)
+				return toolError(err.Error()), nil
+			}
 			if p.mode == "tailcat" && err == errConnection && ctx.Err() == nil {
 				c.recoverPeer(p)
 				return toolError("Tailcat 正在自动重连。操作结果未知，请先核对，勿自动重发。"), nil
