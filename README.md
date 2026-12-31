@@ -1,10 +1,10 @@
-# 小爪机 MCP 连接器
+# MewLens MCP（小爪机连接器）
 
 **让 Windows 上的 AI 编程助手自己拍下一张照片。**
 
 远端拿到报错的照片，想接着看对应的代码。看完代码，又想知道谁调用了这个方法。每多一个问题，现场同事就要再找一次位置、拍一张照片、发回去。等修改建议传到现场，还得手动改完、跑一遍测试，再拍结果。
 
-把装有[小爪机](https://github.com/ifmew/mewlens)的 Android 手机架在屏幕前，在**智能体所在的 Windows x64 电脑**上启动连接器。智能体就能通过 stdio MCP 调用手机相机，按需拍照、核对结果。
+把装有[MewLens（小爪机）](https://github.com/ifmew/mewlens)的 Android 手机架在屏幕前，在**智能体所在的 Windows x64 电脑**上启动连接器。智能体就能通过 stdio MCP 调用手机相机，按需拍照、核对结果。
 
 每个连接器进程连接一部手机，支持 Tailcat 自动重连与同网段 Wi-Fi 直连。手机与连接器之间需要网络连接，隔离环境里的目标电脑无需联网，也无需安装连接器。
 
@@ -23,6 +23,8 @@
 现场允许外接 USB 设备和远程输入时，把 [EmulStick 仿真键鼠接收器](https://github.com/ifmew/mewlens/blob/main/docs/emulstick.md) 插到**目标电脑**上。在手机上点「选择电脑 → EmulStick · 搜索 USB 接收器」，核对地址末四位后连接。手机通过蓝牙连接接收器，目标电脑会识别 USB 键盘和鼠标，无需开启蓝牙。**手机原生蓝牙 HID 直连电脑仅用于本地测试。**
 
 ## 连接手机
+
+Windows 版文件名仍为 `xiaozhuaji-mcp.exe`。已配置的 `fieldlens` 服务和手机配对信息可继续使用。
 
 1. 把 `xiaozhuaji-mcp.exe` 放在固定目录。由 MCP 客户端以 stdio 启动，首次使用建议加 `-capture`。无需双击程序。
 2. 打开 Android 0.16.4，保持手机在前台。在「帮助」里点「复制给 Agent」，把整段内容发给可信的私密会话。
@@ -85,7 +87,7 @@ Get-FileHash .\dist\xiaozhuaji-mcp.exe -Algorithm SHA256
 
 ## GitHub Actions
 
-[Build](https://github.com/ifmew/mewlens-mcp/actions/workflows/build.yml) 在推送到 `main`、向 `main` 提交 PR、推送版本标签或手动运行时检查源码和 Git 历史，运行 Go、stdio 和浏览器测试，编译 Windows x64 连接器。可从运行页面下载 `windows-x64`，内含 EXE 和 SHA-256 文件，保留 7 天。
+[MewLens MCP](https://github.com/ifmew/mewlens-mcp/actions/workflows/build.yml) 在推送到 `main`、向 `main` 提交 PR、推送版本标签或手动运行时检查源码和 Git 历史，运行 Go、stdio 和浏览器测试，编译 Windows x64 连接器。可从运行页面下载 `windows-x64`，内含 EXE 和 SHA-256 文件，保留 7 天。
 
 推送与 `main.go` 版本一致的 `v` 标签会创建附带这两个文件的预发布草稿。复核后公开连接器，再发布同版本的 [Android 试用包](https://github.com/ifmew/mewlens/releases)。
 

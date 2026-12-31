@@ -109,7 +109,7 @@ func (c *connector) handle(ctx context.Context, m message) (any, *fault) {
 		default:
 			v = "2025-11-25"
 		}
-		return map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "xiaozhuaji-mcp", "title": "小爪机", "version": version}, "instructions": "首次配对时将手机帮助中的 connection 传给 devices，勿回显或记录。断网、手机重开 MCP 或 EXE 重启后自动重连，直接调用 devices({})。手机已移除连接时停止重试。设备 ID 为 phone。操作前先看图核对焦点和输入法，结果不明时勿重发。"}, nil
+		return map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "xiaozhuaji-mcp", "title": "MewLens MCP", "version": version}, "instructions": "首次配对时将手机帮助中的 connection 传给 devices，勿回显或记录。断网、手机重开 MCP 或 EXE 重启后自动重连，直接调用 devices({})。手机已移除连接时停止重试。设备 ID 为 phone。操作前先看图核对焦点和输入法，结果不明时勿重发。"}, nil
 	case "ping":
 		return struct{}{}, nil
 	case "tools/list":
@@ -305,7 +305,7 @@ func main() {
 	defer server.Close()
 	defer c.disconnect(nil, "idle")
 	if f, e := os.Stdin.Stat(); e == nil && f.Mode()&os.ModeCharDevice != 0 {
-		fmt.Fprintln(os.Stderr, "小爪机 · 独立连接测试。智能体使用时请将此 EXE 配置为 stdio MCP 服务。按 Ctrl+C 退出。")
+		fmt.Fprintln(os.Stderr, "MewLens MCP · 独立连接测试。智能体使用时请将此 EXE 配置为 stdio MCP 服务。按 Ctrl+C 退出。")
 		if c.status().Phase == "idle" {
 			c.prompt()
 		}

@@ -1,4 +1,4 @@
-name: Build
+name: MewLens MCP
 on:
   push:
     branches: [main]
@@ -100,5 +100,5 @@ jobs:
         run: |
           tr -d '\r' < xiaozhuaji-mcp.exe.sha256 | sha256sum --check
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --draft --prerelease --title "小爪机 MCP $GITHUB_REF_NAME" \
+            --draft --prerelease --title "MewLens MCP $GITHUB_REF_NAME" \
             --notes "Windows x64" xiaozhuaji-mcp.exe xiaozhuaji-mcp.exe.sha256

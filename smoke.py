@@ -13,6 +13,7 @@ async def smoke(profile):
     async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as client:
         init = await client.initialize()
         assert init.serverInfo.name == "xiaozhuaji-mcp"
+        assert init.serverInfo.title == "MewLens MCP"
         await client.send_ping()
         tools = (await client.list_tools()).tools
         assert len(tools) == 9 and all(t.inputSchema["type"] == "object" for t in tools)
