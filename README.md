@@ -27,7 +27,7 @@
 Windows 版文件名仍为 `xiaozhuaji-mcp.exe`。已配置的 `fieldlens` 服务和手机配对信息可继续使用。
 
 1. 把 `xiaozhuaji-mcp.exe` 放在固定目录。由 MCP 客户端以 stdio 启动，首次使用建议加 `-capture`。无需双击程序。
-2. 打开 Android 0.16.4，保持手机在前台。在「帮助」里点「复制给 Agent」，把整段内容发给可信的私密会话。
+2. 打开 Android 0.16.4 或更新版本，保持手机在前台。在「帮助」里点「复制给 Agent」，把整段内容发给可信的私密会话。
 3. 智能体首次调用 `devices` 时传入邀请中的 `connection`。同一进程随后用 `devices({})` 检查 `online`、`sharing` 和 `camera`。不需要扫码或在手机上再次接听。
 4. 先用 `take_photo({"device_id":"phone"})` 确认测试画面。可以打开一份不含敏感信息的测试报告，让助手试着回答下面的问题。
 
@@ -65,7 +65,7 @@ codex mcp add fieldlens -- (Resolve-Path .\xiaozhuaji-mcp.exe).Path -capture
 
 ## 怎么抓取一个文件
 
-手机决定支持哪些参数，先用 `tools/list` 查看。连接器保留手机返回的工具标题、参数和只读提示。旧版手机可能只支持按行采集。
+手机决定支持哪些参数，先用 `tools/list` 查看。连接器保留手机返回的工具标题、参数和只读提示。0.16.4 试用包只支持按行采集。使用当前源码构建的 0.16.11 手机端时，默认按页采集并返回 2 位灰度 PNG，传 `text_bits=0` 可取彩色原图。
 
 1. 用 `take_photo` 核对已打开的文件和编辑器焦点，再用 `capture_file` 启动，保存返回的 `job_id`。整页模式会发 Ctrl+Home 和 PageDown，按行模式使用滚轮。
 2. 用 `capture_status` 查询同一任务。手机 0.16.11 起可看 `finished` 和 `next_tool`。结束只代表停止采集，仍要核对首尾和漏行。
