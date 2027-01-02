@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const version = "0.16.4"
+const version = "0.16.11"
 
 //go:embed tools.json
 var catalog json.RawMessage
@@ -109,7 +109,11 @@ func (c *connector) handle(ctx context.Context, m message) (any, *fault) {
 		default:
 			v = "2025-11-25"
 		}
-		return map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "xiaozhuaji-mcp", "title": "MewLens MCP", "version": version}, "instructions": "首次配对时将手机帮助中的 connection 传给 devices，勿回显或记录。断网、手机重开 MCP 或 EXE 重启后自动重连，直接调用 devices({})。手机已移除连接时停止重试。设备 ID 为 phone。操作前先看图核对焦点和输入法，结果不明时勿重发。"}, nil
+		instructions := "首次配对时将手机帮助中的 connection 传给 devices，勿回显或记录。断网、手机重开 MCP 或 EXE 重启后自动重连，直接调用 devices({})。手机已移除连接时停止重试。设备 ID 为 phone。操作前先看图核对焦点和输入法，结果不明时勿重发。"
+		if c.capture {
+			instructions += " Tailcat 连接后刷新 tools/list。若有 capture_file，先用 take_photo 核对文件，再开始采集。用 capture_status 查进度，结束后直接用 capture_range 取图，核对来源才需要 capture_result。"
+		}
+		return map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "xiaozhuaji-mcp", "title": "MewLens MCP", "version": version}, "instructions": instructions}, nil
 	case "ping":
 		return struct{}{}, nil
 	case "tools/list":

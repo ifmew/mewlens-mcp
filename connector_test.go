@@ -154,6 +154,22 @@ func TestCaptureOptIn(t *testing.T) {
 	}
 }
 
+func TestCaptureInstructions(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		c := &connector{capture: enabled}
+		info, err := c.handle(context.Background(), message{Method: "initialize"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		guide := info.(map[string]any)["instructions"].(string)
+		for _, name := range []string{"tools/list", "capture_file", "capture_status", "capture_range", "capture_result"} {
+			if strings.Contains(guide, name) != enabled {
+				t.Fatalf("capture=%v: unexpected guidance for %s", enabled, name)
+			}
+		}
+	}
+}
+
 func TestCaptureCatalog(t *testing.T) {
 	var tools []any
 	entry := func(n string) map[string]any {
@@ -174,6 +190,28 @@ func TestCaptureCatalog(t *testing.T) {
 	for i, v := range result.Tools {
 		if i < 9 && !known[v.Name] || i >= 9 && !captureNames[v.Name] {
 			t.Fatal("wrong tool exposed")
+		}
+	}
+	// New phones describe read-only tools and mode-specific arguments.
+	// Preserve these alongside older definitions with no annotations.
+	for _, item := range tools {
+		tool := item.(map[string]any)
+		if tool["name"] == "capture_range" {
+			tool["title"] = "读取指定页或行的图片"
+			tool["annotations"] = map[string]bool{"readOnlyHint": true, "openWorldHint": false}
+			tool["inputSchema"] = map[string]any{"type": "object", "properties": map[string]any{
+				"text_bits": map[string]any{"type": "integer", "default": 2},
+			}}
+		}
+	}
+	var merged struct{ Tools []json.RawMessage }
+	if err := json.Unmarshal(captureCatalog(raw()), &merged); err != nil || len(merged.Tools) != 15 {
+		t.Fatal("missing capture metadata")
+	}
+	for i, item := range tools[2:] {
+		want, _ := json.Marshal(item)
+		if !bytes.Equal(merged.Tools[9+i], want) {
+			t.Fatalf("connector changed capture definition %d", i)
 		}
 	}
 	tools = append(tools, entry("capture_file"))

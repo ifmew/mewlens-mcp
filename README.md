@@ -51,7 +51,7 @@ codex mcp add fieldlens -- (Resolve-Path .\xiaozhuaji-mcp.exe).Path -capture
 | 使用场景 | 行为 |
 | --- | --- |
 | 尚未连接 | `tools/list` 提供 [9 个基础工具](tools.json)。无已保存配对时，调用无参数 `devices` 可打开本地配对页。 |
-| Tailcat | 只拨手机应用的 TCP 47843。支持直连或通过 DERP 中继。使用 `-capture` 并连接支持采集的手机后，再次调用 `tools/list` 可发现 [6 个采集工具](https://github.com/ifmew/mewlens/blob/v0.16.4/docs/capture.md)。 |
+| Tailcat | 只拨手机应用的 TCP 47843。支持直连或通过 DERP 中继。使用 `-capture` 并连接支持采集的手机后，再次调用 `tools/list` 可发现 [6 个采集工具](https://github.com/ifmew/mewlens/blob/main/docs/capture.md)。 |
 | 局域网 | 在配对页输入同一网段的手机私有 IPv4。手机使用明文 HTTP，同网段设备无需验证即可看画面和操作键鼠。仅在可信的独立网络启用。 |
 | 手机「关闭 MCP」 | 收到关闭状态后进入 `suspended`，每 5 秒检查一次。重新开启后可自动重连。 |
 | 手机「移除连接」 | 旧电脑和邀请立即失效。收到通知后进入 `removed`，删除本机配对并停止重试。离线期间收不到通知，可能仍显示重试。再次接入需要新邀请。 |
@@ -62,6 +62,16 @@ codex mcp add fieldlens -- (Resolve-Path .\xiaozhuaji-mcp.exe).Path -capture
 从 0.16.3 覆盖升级可沿用已保存的配对。请同时更新两端，旧版手机在关闭 MCP 时会撤销配对，旧版 EXE 无法识别新状态。切到局域网或在配对页点「断开本机连接」会保留 Tailcat 配对。更换中继前请先移除连接。
 
 首次 `devices` 最多等待 35 秒，随后仍会在后台尝试连接。若使用旧版扫码流程，仍要核对指纹。`-headless` 会把本地页面地址写到标准错误流，使用时请关闭日志采集。
+
+## 怎么抓取一个文件
+
+手机决定支持哪些参数，先用 `tools/list` 查看。连接器保留手机返回的工具标题、参数和只读提示。旧版手机可能只支持按行采集。
+
+1. 用 `take_photo` 核对已打开的文件和编辑器焦点，再用 `capture_file` 启动，保存返回的 `job_id`。整页模式会发 Ctrl+Home 和 PageDown，按行模式使用滚轮。
+2. 用 `capture_status` 查询同一任务。手机 0.16.11 起可看 `finished` 和 `next_tool`。结束只代表停止采集，仍要核对首尾和漏行。
+3. 有已封存的图片时，直接用 `capture_range` 分批取 PNG。按页提供 `start_page`、`end_page`，按行提供 `start_line`、`end_line`。每次都带 `device_id="phone"` 和原 `job_id`。
+
+要核对图块和源帧才用 `capture_result`。需要停止时用 `capture_cancel`，再查进度等封存结束。仅按行任务可在重新拍照核对后用 `capture_retry` 从首个缺口续采。不要自动重发键鼠操作。详见[采集示例和恢复条件](https://github.com/ifmew/mewlens/blob/main/docs/capture.md)。
 
 ## 构建与验证
 
